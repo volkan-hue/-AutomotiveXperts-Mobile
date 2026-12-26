@@ -1,7 +1,7 @@
 {
   "expo": {
     "name": "AutomotiveXperts",
-    "slug": "automotivexperts-mobile",
+    "slug": "automotivexperts",
     "version": "1.0.0",
     "orientation": "portrait",
     "userInterfaceStyle": "automatic",
@@ -12,6 +12,12 @@
     },
     "android": {
       "package": "de.automotivexperts.mobile"
-    }
+    },
+    "extra": {
+      "eas": {
+        "projectId": "3ecbf9ee-5b09-48a9-a3a4-e00e18da7bcf"
+      }
+    },
+    "owner": "turan42s-team"
   }
 }
