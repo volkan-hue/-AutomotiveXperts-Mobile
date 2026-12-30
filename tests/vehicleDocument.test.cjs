@@ -1,0 +1,9 @@
+const {test} = require('node:test');
+const assert = require('node:assert/strict');
+const {parseVehicleDocument,validateKba}=require('../src/vehicleDocument');
+test('labeled fields, TSN first 3 characters', ()=>assert.deepEqual(parseVehicleDocument(['A: HH AB 1234','B: 14.06.2019','D.1: VOLKSWAGEN','D.3: GOLF','E: WVWZZZ1KZBW123456','2.1: 0603','2.2: BQX00001']), {hsn:'0603',tsn:'BQX',vin:'WVWZZZ1KZBW123456',firstRegistration:'14.06.2019',plate:'HH AB 1234',make:'VOLKSWAGEN',model:'GOLF'}));
+test('separate code lines', ()=>assert.deepEqual(parseVehicleDocument(['2.1','0603','2.2','BQX00001','E','WVWZZZ1KZBW123456']),{hsn:'0603',tsn:'BQX',vin:'WVWZZZ1KZBW123456'}));
+test('reject malformed values and invalid dates', ()=>assert.deepEqual(parseVehicleDocument(['2.1: 60O3','2.2: XY','E: WVWZZZIKZBW123456','B: 31.02.2020']),{}));
+test('conflicting OCR candidates not guessed',()=>assert.deepEqual(parseVehicleDocument(['2.1: 0603','2.1: 0604','FIN: WVWZZZ1KZBW123456','FIN: WVWZZZ1KZBW123457']),{}));
+test('no confusion with subsequent printed labels',()=>assert.deepEqual(parseVehicleDocument(['D.1','D.3','2.1','2.2','X']),{}));
+test('KBA manual input validation',()=>{assert.equal(validateKba({hsn:'0000',tsn:'000'}),'');assert.ok(validateKba({hsn:'60O3',tsn:'ABC'}));assert.ok(validateKba({hsn:'0603',tsn:'ABCD'}));assert.equal(validateKba({}),'');});

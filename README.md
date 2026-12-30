@@ -1,14 +1,21 @@
 # AutomotiveXperts Mobile
 
-Erste lauffähige Expo/React-Native-Grundversion der AutomotiveXperts App.
+Expo-/React-Native-App für Fahrzeugerfassung und Gutachtenentwürfe.
 
-## Enthalten
-- Expo / React Native Grundprojekt
-- Startbildschirm
-- Bereiche für Neues Gutachten, Fahrzeuge und Gutachten
-- iOS- und Android-Konfiguration
+## Funktionen
+- Fahrzeugdaten inkl. KBA-Schlüsselnummer (HSN, TSN), Erstzulassung, FIN.
+- Fahrzeugschein (Zulassungsbescheinigung Teil I) fotografieren oder aus Galerie auswählen. Lokale Texterkennung; erkannte Vorschläge werden erst nach ausdrücklicher Übernahme in die editierbaren Felder eingefügt.
+- Fahrzeug- und Schadenfotos per Kamera oder Galerie, Vorschau und Entfernen. Bis zu 30 Bilder pro Datensatz.
+- Bestehende Entwürfe behalten denselben lokalen Storage-Key. Neue Fotos werden beim Speichern in den App-Dokumentordner kopiert. Entfernte Anhänge werden erst nach erfolgreich gespeichertem Entwurf aufgeräumt.
 
-## Start
-1. Abhängigkeiten installieren: `npm install`
-2. Expo starten: `npx expo start`
-3. QR-Code mit Expo Go öffnen.
+## Entwicklung
+- `npm ci`
+- `npm test`: synthetische Parser- und KBA-Tests.
+- `npx expo-doctor`, `npx expo export --platform ios`
+- Für OCR ist ein eigener nativer Entwicklungs- oder TestFlight-Build nötig; Expo Go bietet nur manuelle Dateneingabe.
+
+## iOS-TestFlight
+Vorhandenes Expo-Projekt und bestehende App Store Connect-ID bleiben unverändert. `eas build --platform ios --profile production` nutzt die remote verwaltete Buildnummer; `eas submit --platform ios --profile production --latest` übermittelt an das bestehende App Store Connect-Projekt. Vor der Freigabe den richtigen Build und die bestehende Einzeltestgruppe prüfen.
+
+## Beta-Hinweise
+Die OCR ist ein Vorschlagswerkzeug, keine Garantie der korrekten Erkennung aller Felder. HSN und die ersten drei Zeichen der TSN werden als Zeichenketten gespeichert, nicht als Anfrage an eine externe Fahrzeugdatenbank. Keine Cloud-Synchronisierung, kein fertiges PDF-Gutachten, keine produktionsreife Absicherung für echte Kundendaten. Nur fiktive Testdaten verwenden. Vor Freigabe Kamerazugriff/Verweigerung, Galeriewahl, OCR und manuelle Korrektur, Bildpersistenz nach App-Neustart, Löschen/Abbrechen und Aktualisierung ohne Entwurfsverlust auf einem iPhone testen.

@@ -18,6 +18,16 @@
         "projectId": "3ecbf9ee-5b09-48a9-a3a4-e00e18da7bcf"
       }
     },
-    "owner": "turan42s-team"
+    "owner": "turan42s-team",
+    "plugins": [
+      [
+        "expo-image-picker",
+        {
+          "cameraPermission": "AutomotiveXperts benötigt die Kamera, um Fahrzeugscheine und Schäden zu fotografieren.",
+          "photosPermission": "AutomotiveXperts benötigt ausgewählte Fotos, um Fahrzeuge und Schäden zu dokumentieren.",
+          "microphonePermission": false
+        }
+      ]
+    ]
   }
 }
