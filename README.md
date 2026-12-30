@@ -5,12 +5,12 @@ Expo-/React-Native-App für Fahrzeugerfassung und Gutachtenentwürfe.
 ## Funktionen
 - Fahrzeugdaten inkl. KBA-Schlüsselnummer (HSN, TSN), Erstzulassung, FIN.
 - Fahrzeugschein (Zulassungsbescheinigung Teil I) fotografieren oder aus Galerie auswählen. Lokale Texterkennung; erkannte Vorschläge werden erst nach ausdrücklicher Übernahme in die editierbaren Felder eingefügt.
-- Fahrzeug- und Schadenfotos per Kamera oder Galerie, Vorschau und Entfernen. Bis zu 30 Bilder pro Datensatz.
+- Fahrzeug- und Schadenfotos per Kamera oder Galerie mit geführter Aufnahmeliste (Front und Heck je Mitte/links/rechts, FIN, Kilometerstand, Schadensbereiche, Alt- und Vorschaden sowie sonstige Fotos). Permanente Kategoriezuordnung pro Bild, Fortschritt, Vorschau und nachträgliche Zuordnung. Bis zu 30 Bilder pro Datensatz. Bestehende Bilder ohne Kategorie bleiben als „Nicht zugeordnet“ erhalten.
 - Bestehende Entwürfe behalten denselben lokalen Storage-Key. Neue Fotos werden beim Speichern in den App-Dokumentordner kopiert. Entfernte Anhänge werden erst nach erfolgreich gespeichertem Entwurf aufgeräumt.
 
 ## Entwicklung
 - `npm ci`
-- `npm test`: synthetische Parser- und KBA-Tests.
+- `npm test`: synthetische Parser-, KBA- und Fotokategorie-Tests.
 - `npx expo-doctor`, `npx expo export --platform ios`
 - Für OCR ist ein eigener nativer Entwicklungs- oder TestFlight-Build nötig; Expo Go bietet nur manuelle Dateneingabe.
 
