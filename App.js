@@ -3,6 +3,7 @@ import { ActivityIndicator, Alert, AppState, KeyboardAvoidingView, Platform, Saf
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {PhotoSection, VehicleScan, preparePhotos, removePhotoFiles, unusedPhotoPaths} from './src/MediaFeatures';
 import {validateKba} from './src/vehicleDocument';
+import {GROUPS,FIELDS,emptyVehicleFields,fieldLabel} from './src/vehicleFields';
 import {STEPS,TYPES,draft,progress,reviewIssues,filterReports,vehicleName,isReviewed} from './src/reportWorkflow';
 import CalendarField from './src/CalendarField';
 import DamageMap from './src/DamageMap';
@@ -12,7 +13,7 @@ import {exportReportPdf} from './src/PdfExport';
 import {createRecordWriter} from './src/localRecords';
 
 const STORAGE_KEY = 'automotivexperts.local.drafts.v1';
-const emptyVehicle = () => ({ plate: '', make: '', model: '', vin: '', mileage: '', firstRegistration: '', hsn: '', tsn: '', photos: [] });
+const emptyVehicle = () => ({ ...emptyVehicleFields(), photos: [] });
 const emptyReport = () => draft();
 const makeId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
 
@@ -30,6 +31,17 @@ function Field({ label, value, onChangeText, multiline, keyboardType, autoCapita
 }
 function Section({title,children}) {
   return <View style={s.panel}><Text style={s.sectionTitle}>{title}</Text>{children}</View>;
+}
+function VehicleFieldGroup({group,vehicle,renderField,initiallyOpen=false}) {
+  const [open,setOpen]=useState(initiallyOpen);
+  const count=group.fields.filter(f=>String(vehicle[f.key]||'').trim()).length;
+  return <View style={s.panel}>
+    <TouchableOpacity accessibilityRole="button" accessibilityState={{expanded:open}} onPress={()=>setOpen(!open)} style={s.rowBetween}>
+      <Text style={[s.sectionTitle,s.grow]}>{group.title}</Text>
+      <Text style={s.hint}>{count}/{group.fields.length} {open?'⌃':'⌄'}</Text>
+    </TouchableOpacity>
+    {open&&group.fields.map(renderField)}
+  </View>;
 }
 function Fact({label,value}) {
   return <View style={s.fact}><Text style={s.hint}>{label}</Text><Text style={s.factValue}>{String(value || 'Nicht erfasst')}</Text></View>;
@@ -130,8 +142,9 @@ export default function App() {
     const kbaError = validateKba(vehicle);
     if (kbaError) { Alert.alert('KBA-Schlüsselnummer prüfen',kbaError); return; }
     const item = { ...vehicle, id: vehicle.id || makeId(), updatedAt: new Date().toISOString() };
-    for (const key of ['plate', 'make', 'model', 'vin', 'mileage', 'firstRegistration', 'hsn', 'tsn']) item[key] = String(item[key] || '').trim();
+    for (const {key} of FIELDS) item[key] = String(item[key] || '').trim();
     item.tsn = item.tsn.toUpperCase();
+    item.tsnFull = item.tsnFull.toUpperCase();
     if (await persistRecord('vehicles',item)) {
       if (returnScreen === 'reportForm') updateReport({vehicleId:item.id});
       setScreen(returnScreen);
@@ -187,7 +200,18 @@ export default function App() {
     } else if (screen === 'vehicleDetail') setScreen('vehicles');
     else setScreen('home');
   }
-  const vehicleFields = [{ key: 'plate', label: 'Kennzeichen' }, { key: 'make', label: 'Hersteller' }, { key: 'model', label: 'Modell' }, { key: 'vin', label: 'Fahrgestellnummer (FIN)' }, { key: 'mileage', label: 'Kilometerstand', keyboardType: 'number-pad' }, {key:'firstRegistration',label:'Erstzulassung (TT.MM.JJJJ)'}, {key:'hsn',label:'HSN · Feld 2.1 (4 Ziffern)',keyboardType:'number-pad'}, {key:'tsn',label:'TSN · Feld 2.2 (erste 3 Zeichen)'}];
+  const vehicleFields = FIELDS;
+  const setVehicleField=(key,value)=>setVehicle(v=>({...v,[key]:value,
+    ...(key==='tsn'&&v.tsnFull?.slice(0,3)!==String(value).toUpperCase()?{tsnFull:''}:{}),
+    ...(key==='tsnFull'&&/^[A-Z0-9]{3,8}$/i.test(value)?{tsn:value.slice(0,3).toUpperCase()}:{}),
+  }));
+  const applyVehicleScan=values=>setVehicle(v=>({...v,...values,
+    ...(values.tsn&&!values.tsnFull&&v.tsnFull?.slice(0,3)!==values.tsn?{tsnFull:''}:{}),
+  }));
+  const vehicleEditor=f=>f.key==='firstRegistration'||f.kind==='date'
+    ?<CalendarField key={f.key} label={fieldLabel(f)} value={vehicle[f.key]} disabled={locked} onChangeText={val=>setVehicleField(f.key,val)}/>
+    :<Field key={f.key} label={fieldLabel(f)} value={vehicle[f.key]} disabled={locked} multiline={f.multiline} keyboardType={f.keyboardType}
+      autoCapitalize={['plate','vin','tsn','tsnFull'].includes(f.key)?'characters':'sentences'} onChangeText={val=>setVehicleField(f.key,val)}/>;
   const linkedVehicle = data.vehicles.find(v=>v.id===report.vehicleId);
   const stages = progress(report,linkedVehicle);
   const issues = reviewIssues(report,linkedVehicle);
@@ -224,10 +248,10 @@ export default function App() {
   </>;
   else if (screen === 'vehicleDetail') {
     const entry = data.vehicles.find(v => v.id === selectedVehicle);
-    body = entry ? <><Text style={s.welcome}>{vehicleName(entry)}</Text>{vehicleFields.map(f => <View key={f.key} style={s.card}><Text style={s.label}>{f.label}</Text><Text style={s.cardTitle}>{entry[f.key] || 'Nicht erfasst'}</Text></View>)}<Button primary title="Bearbeiten" onPress={() => openVehicle(entry, 'vehicleDetail')}/></> : <Text style={s.description}>Fahrzeug nicht gefunden.</Text>;
+    body = entry ? <><Text style={s.welcome}>{vehicleName(entry)}</Text>{GROUPS.map(g=><Section key={g.title} title={g.title}>{g.fields.filter(f=>String(entry[f.key]||'').trim()).map(f=><Fact key={f.key} label={fieldLabel(f)} value={entry[f.key]}/>)}</Section>)}<Button primary title="Bearbeiten" onPress={() => openVehicle(entry, 'vehicleDetail')}/></> : <Text style={s.description}>Fahrzeug nicht gefunden.</Text>;
   } else if (screen === 'vehicleForm') body = <><Text style={s.welcome}>{vehicle.id ? 'Fahrzeug bearbeiten' : 'Fahrzeug erfassen'}</Text>
-    <VehicleScan disabled={busy || mediaBusy} onActivity={setMediaBusy} onApply={values=>setVehicle(v=>({...v,...values}))}/>
-    {vehicleFields.map(f => f.key==='firstRegistration'?<CalendarField key={f.key} label="Erstzulassung" value={vehicle[f.key]} disabled={locked} onChangeText={val=>setVehicle(v=>({...v,[f.key]:val}))}/>:<Field key={f.key} label={f.label} value={vehicle[f.key]} disabled={locked} keyboardType={f.keyboardType} autoCapitalize={['plate','vin','tsn'].includes(f.key) ? 'characters' : 'sentences'} onChangeText={val => setVehicle(v => ({...v, [f.key]: val}))}/>)}
+    <VehicleScan key={vehicle.id||'new'} disabled={busy || mediaBusy} onActivity={setMediaBusy} onApply={applyVehicleScan}/>
+    {GROUPS.map((group,i)=><VehicleFieldGroup key={group.title} group={group} vehicle={vehicle} renderField={vehicleEditor} initiallyOpen={i<2}/>)}
     <PhotoSection title="Fahrzeugfotos" disabled={busy || mediaBusy} onActivity={setMediaBusy} photos={vehicle.photos} onChange={photos=>setVehicle(v=>({...v,photos}))}/>
     <Button primary title={busy ? 'Speichert …' : 'Fahrzeug speichern'} disabled={busy || mediaBusy} onPress={saveVehicle}/>
   </>;
@@ -255,13 +279,13 @@ export default function App() {
     </>}
     {step===1&&<>
       {linkedVehicle ? <Section title="Zugeordnetes Fahrzeug">
-        {vehicleFields.map(f=><Fact key={f.key} label={f.label} value={linkedVehicle[f.key]}/>)}
+        {vehicleFields.filter(f=>String(linkedVehicle[f.key]||'').trim()).map(f=><Fact key={f.key} label={fieldLabel(f)} value={linkedVehicle[f.key]}/>)}
         <Button title="Fahrzeugdaten bearbeiten" disabled={locked} onPress={()=>openVehicle(linkedVehicle,'reportForm')}/>
         <Button title="Zuordnung entfernen" disabled={locked} onPress={()=>updateReport({vehicleId:''})}/>
       </Section>: <Text style={s.description}>Erfasse das Fahrzeug mit dem Fahrzeugschein-Scanner, KBA-Schlüssel oder manueller Eingabe.</Text>}
       <Button primary title="+ Fahrzeug erfassen / scannen" disabled={locked} onPress={()=>openVehicle(null,'reportForm')}/>
       {!!data.vehicles.length&&<Section title="Vorhandenes Fahrzeug zuordnen"><Field label="Fahrzeug suchen" value={vehicleQuery} onChangeText={setVehicleQuery} placeholder="Kennzeichen, FIN, Hersteller …" disabled={locked}/>
-        {data.vehicles.filter(v=>[vehicleName(v),v.vin].some(x=>String(x||'').toLowerCase().includes(vehicleQuery.toLowerCase().trim()))).map(v=><Button key={v.id} title={vehicleName(v)} disabled={locked} primary={report.vehicleId===v.id} onPress={()=>updateReport({vehicleId:v.id})}/>)}
+        {data.vehicles.filter(v=>[vehicleName(v),v.vin,v.holderName,v.holderFirstNames].some(x=>String(x||'').toLowerCase().includes(vehicleQuery.toLowerCase().trim()))).map(v=><Button key={v.id} title={vehicleName(v)} disabled={locked} primary={report.vehicleId===v.id} onPress={()=>updateReport({vehicleId:v.id})}/>)}
       </Section>}
     </>}
     {step===2&&<>
