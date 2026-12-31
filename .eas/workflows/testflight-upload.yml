@@ -26,9 +26,10 @@ jobs:
       git_commit_hash: ${{ inputs.commit_hash }}
   upload_testflight:
     name: Upload to TestFlight only
-    type: testflight
+    # Standard EAS Submit on iOS uploads to App Store Connect/TestFlight.
+    # App Store review/release is a separate manual action and is NOT run here.
+    type: submit
     needs: [select_ios]
     params:
       build_id: ${{ needs.select_ios.outputs.build_id }}
       profile: production
-      submit_beta_review: false
