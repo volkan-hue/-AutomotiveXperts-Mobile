@@ -9,7 +9,7 @@ const STEPS = [
 ];
 const TYPES = ['Schadengutachten', 'Wertgutachten', 'Beweissicherung', 'Sonstiges'];
 const DRAFT_FIELDS = {
-  title: '', type: TYPES[0], vehicleId: '', claimant: '', phone: '', email: '',
+  title: '', type: TYPES[0], vehicleId: '', claimant: '', claimantAddress: '', phone: '', email: '',
   insurer: '', claimNumber: '', incidentDate: '', incidentPlace: '',
   incidentDescription: '', inspectionDate: '', inspectionPlace: '',
   condition: '', damage: '', oldDamage: '', priorDamage: '', notes: '',
@@ -57,3 +57,4 @@ function filterReports(reports, vehicles, query, filter = 'Alle') {
   });
 }
 module.exports = { STEPS, TYPES, draft, progress, reviewIssues, filterReports, vehicleName, isReviewed };
+
