@@ -56,3 +56,80 @@ test('PDF export includes holder and technical values, escaped',()=>{
  const html=reportHtml({type:'Test',title:'AX-Test'},{holderName:'Muster & Beispiel',holderFirstNames:'Erika',holderAddress:'Testweg 3\n12345 Testort',fuel:'Diesel',powerKw:'110'});
  for(const value of ['Muster &amp; Beispiel','Erika','Testweg 3','Diesel','110'])assert.ok(html.includes(value));
 });
+test('holder fields tolerate OCR code errors without changing values',()=>{
+ const found=parseVehicleDocument(['(C.l.I) Muster & Söhne GmbH','C I 2. Anna Maria','C13: Testweg 17','27404 Beispielstadt','D.1: TEST']);
+ assert.equal(found.holderName,'Muster & Söhne GmbH');
+ assert.equal(found.holderFirstNames,'Anna Maria');
+ assert.equal(found.holderAddress,'Testweg 17\n27404 Beispielstadt');
+ assert.equal(found.make,'TEST');
+});
+test('spatial holder labels can be well left of separately recognized names and address',()=>{
+ const b=(text,x,y,width=.09,height=.02)=>({text,x,y,width,height});
+ const found=parseVehicleDocument([
+ b('C.1.I',.05,.10,.045), b('Beispiel',.27,.10,.12), b('GmbH',.40,.10,.07),
+ b('D.1: TEST',.60,.10,.25), b('C.1.2',.05,.18,.045), b('Anna Maria',.27,.18,.19),
+ b('C.1.3',.05,.26,.045), b('Musterweg 100',.27,.26,.20), b('27404 Beispielstadt',.28,.302,.23),
+ b('P.1: 1968',.60,.26,.17),b('C.4c',.05,.38,.04),b('Der Inhaber ist nicht Eigentümer',.27,.38,.30)
+ ]);
+ assert.equal(found.holderName,'Beispiel GmbH');assert.equal(found.holderFirstNames,'Anna Maria');
+ assert.equal(found.holderAddress,'Musterweg 100\n27404 Beispielstadt');
+ assert.equal(found.make,'TEST');assert.equal(found.displacement,'1968');
+});
+test('inline C.1.3 keeps separately recognized postal continuation',()=>{
+ const b=(text,x,y,width=.09,height=.02)=>({text,x,y,width,height});
+ const found=parseVehicleDocument([
+ b('C.1.3 Musterstraße 99',.05,.30,.40),b('27404 Musterstadt',.20,.34,.25),
+ b('D.1: TEST',.58,.30,.23),b('C.4c',.05,.40,.05),b('Der Inhaber der Zulassungsbescheinigung',.20,.40,.35)
+ ]);
+ assert.equal(found.holderAddress,'Musterstraße 99\n27404 Musterstadt');
+});
+test('holder values below their field labels stay in the holder column',()=>{
+ const b=(text,x,y,width=.09,height=.02)=>({text,x,y,width,height});
+ const found=parseVehicleDocument([
+ b('C.1.1',.06,.10,.045,.014),b('Musterfrau',.06,.128,.26),b('D.1',.55,.10,.04),b('TEST',.62,.10,.16),
+ b('C.1.2',.06,.19,.045,.014),b('Erika',.06,.215,.12),
+ b('C.1.3',.06,.28,.045,.014),b('Beispielweg 5',.06,.31,.23),b('27404 Testort',.06,.35,.23)
+ ]);
+ assert.equal(found.holderName,'Musterfrau');assert.equal(found.holderFirstNames,'Erika');
+ assert.equal(found.holderAddress,'Beispielweg 5\n27404 Testort');
+});
+test('do not treat a boilerplate header or other column as a holder value',()=>{
+ const b=(text,x,y,width=.09,height=.02)=>({text,x,y,width,height});
+ const found=parseVehicleDocument([
+ b('C.1.1',.05,.10,.04),b('D.1',.30,.10,.04),b('TEST',.38,.10,.17),
+ b('C.1.2',.05,.20,.04),b('C.1.3',.05,.30,.04),b('C.4c',.05,.35,.04),
+ b('Der Inhaber darf nicht als Eigentümer angesehen werden',.16,.35,.4)
+ ]);
+ assert.equal(found.holderName,undefined);assert.equal(found.holderFirstNames,undefined);assert.equal(found.holderAddress,undefined);
+ assert.equal(found.make,'TEST');
+});
+test('address crops merge only if identical words are contained in longer candidate',()=>{
+ const merged=mergeRecognition([parseVehicleDocumentDetailed(['C.1.3: Musterweg 12']),parseVehicleDocumentDetailed(['C.1.3: Musterweg 12','27404 Musterstadt'])]);
+ assert.equal(merged.suggestions.holderAddress,'Musterweg 12\n27404 Musterstadt');
+ const conflict=mergeRecognition([parseVehicleDocumentDetailed(['C.1.3: Musterweg 12']),parseVehicleDocumentDetailed(['C.1.3: Musterweg 13','27404 Musterstadt'])]);
+ assert.equal(conflict.suggestions.holderAddress,undefined);assert.equal(conflict.conflicts.holderAddress.length,2);
+});
+test('technical scan with no holder still requests fallback; holder-only scan cannot change FIN',()=>{
+ const {needsHolderFallback,holderOnly}=require('../src/vehicleDocument');
+ const technical=parseVehicleDocumentDetailed(['A: HH AB 1234','B: 14.06.2019','D.1: TEST','D.3: DEMO','E: WVWZZZ1KZBW123456','2.1: 0603','2.2: BQX00001']);
+ assert.ok(Object.keys(technical.suggestions).length>=6);assert.ok(needsHolderFallback(technical));
+ const holder=holderOnly(parseVehicleDocumentDetailed(['C.1.1: Muster','C.1.2: Erika','C.1.3: Musterweg 12','27404 Testort','E: WVWZZZ1KZBW123457']));
+ assert.equal(needsHolderFallback(holder),false);assert.equal(holder.suggestions.vin,undefined);
+ assert.equal(mergeRecognition([technical,holder]).suggestions.vin,'WVWZZZ1KZBW123456');
+});
+test('holder address combines adjacent house number, postal code and town OCR fragments',()=>{
+ const b=(text,x,y,width=.09,height=.02)=>({text,x,y,width,height});
+ const found=parseVehicleDocument([
+ b('C.1.3',.05,.25,.04),b('Beispielstraße',.21,.25,.19),b('13b',.41,.25,.05),
+ b('27404',.21,.29,.075),b('Testort',.30,.29,.15),b('D.1: TEST',.59,.25,.20),b('C.4c',.05,.36,.04)
+ ]);
+ assert.equal(found.holderAddress,'Beispielstraße 13b\n27404 Testort');
+});
+test('fallback supplements missing or incomplete holder fields, not complete primary names',()=>{
+ const {needsHolderFallback,holderOnly}=require('../src/vehicleDocument');
+ const primary={suggestions:{holderName:'Musterfrau',holderFirstNames:'Erika',holderAddress:'Testweg 4'}};
+ const fallback={suggestions:{holderName:'Musterfran',holderFirstNames:'Erika',holderAddress:'Testweg 4\n27404 Testort',vin:'WVWZZZ1KZBW123456'}};
+ assert.equal(needsHolderFallback(primary),true);
+ assert.deepEqual(holderOnly(fallback,primary),{suggestions:{holderAddress:'Testweg 4\n27404 Testort'},conflicts:{}});
+ assert.equal(needsHolderFallback(mergeRecognition([primary,holderOnly(fallback,primary)])),false);
+});

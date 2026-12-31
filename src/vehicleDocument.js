@@ -25,12 +25,34 @@ const ordered=[...SCAN_FIELDS].sort((a,b)=>b.code.length-a.code.length);
 const headings=/ZULASSUNGSBESCHEINIGUNG\s*(TEIL|PART)|^FAHRZEUGSCHEIN$|^BUNDESREPUBLIK|^EUROPÄISCHE GEMEINSCHAFT|^SCHLÜSSELNUMMER|^DER INHABER|^ZUR BEACHTUNG|^DEFINITION DER FELDER|^DOKUMENT NICHT MEHR GÜLTIG|^NUR FÜR INTERNETBASIERTE|^SICHERHEITSCODE/i;
 const empty=/^(?:[-–—*]+|N\/?A|NICHT ERFASST|NICHT VORHANDEN)$/i;
 const isIntegerCode=f=>/^\d+$/.test(f.code);
+const HOLDER_KEYS=['holderName','holderFirstNames','holderAddress'];
+const isHolder=f=>HOLDER_KEYS.includes(f?.key);
+// Vision often reads the tiny printed 1 as I/l, drops dots, or outputs
+// the parenthesized code without spaces. Only tolerate this at a field
+// boundary; never rewrite the actual name or street.
+function holderLabel(line){
+  const m=line.match(/^\(?\s*[C©][.,·:\s]*[1Il|][.,·:\s]*([1Il|23])(?:\s*\)\s*[:=]?\s*|[.:=]\s*|\s+|$)(.*)$/i);
+  if(!m)return null;
+  const key=HOLDER_KEYS[m[1]==='2'?1:m[1]==='3'?2:0];
+  const descriptors={
+    holderName:/^(?:NACHNAME(?:\s*\/\s*FIRMENNAME)?|NAME\s+ODER\s+FIRMENNAME|NAME\s*,\s*FIRMENNAME)\s*(?::\s*|$)/i,
+    holderFirstNames:/^VORNAME(?:\(N\)|N)?\s*(?::\s*|$)/i,
+    holderAddress:/^(?:ANSCHRIFT|ADRESSE)\s*(?::\s*|$)/i,
+  };
+  return {field:FIELD_BY_KEY[key],rest:m[2].replace(descriptors[key],'').trim()};
+}
+const holderBoilerplate=/^(?:NAME ODER FIRMENNAME|NACHNAME\s*\/\s*FIRMENNAME|VORNAME\(N\)|ANSCHRIFT|ADRESSE|NICHT ALS EIGENTÜMER|NICHT DER EIGENTÜMER|DER INHABER|IST NICHT|DIESE BESCHEINIGUNG|ZULASSUNGSBEHÖRDE|UNTERSCHRIFT|DIENSTSIEGEL|AUSSTELLUNG|DATUM|SICHERHEITSCODE)(?:\s*[:=]?\s*$|\s+)/i;
+const holderText=v=>!holderBoilerplate.test(v)&&!headings.test(v)&&!VIN.test(norm(v))&&!validators.plate(norm(v));
+const postalLine=v=>/^\s*(?:[A-Z]{1,3}[- ])?\d{4,5}\s+\p{L}/u.test(v);
+const addressLine=v=>holderText(v)&&/\p{L}/u.test(v)&&(!/^\d/.test(v)||postalLine(v));
+
 // Recognize printed code with parentheses, dot (also OCR comma/space) or
 // descriptive prefix. Bare integers without colon are deliberately not labels:
 // 18/19/20 etc. also occur as completely legitimate numbers in other fields.
 function matchLabel(raw,{inline=false}={}){
   const line=clean(raw);
   if(!line)return null;
+  const holder=holderLabel(line);if(holder)return holder;
   const combined=line.match(/^\(?P[., ]?2\)?\s*\/\s*\(?P[., ]?4\)?\s*[:=]?\s*(.*)$/i);
   if(combined)return {field:FIELD_BY_KEY.powerKw,rest:combined[1],combined:true};
   for(const [a,f] of aliases){
@@ -65,7 +87,8 @@ function splitLabeledLine(line){
 }
 function valuesFor(f,raw,combined=false){
   let v=clean(raw).replace(/^[:=]\s*/,'').trim();
-  if(!f||!v||empty.test(v)||headings.test(v))return {};
+  if(!f||!v||empty.test(v)||headings.test(v)||isHolder(f)&&!holderText(v))return {};
+  if(f.key==='holderAddress'&&(!v.split(/\r?\n/).every(addressLine)||!/[\p{L}]/u.test(v)))return {};
   if(combined){
     const m=v.match(/^(\d{1,4})\s*[/ ]\s*(\d{2,6})$/);
     if(m)return {powerKw:m[1],powerRpm:m[2]};
@@ -121,7 +144,7 @@ function flatCandidates(recognized,map){
       for(let j=end+1;j<lines.length&&j<=end+max;j++){
         const next=lines[j];
         if(matchLabel(next)||headings.test(next)||empty.test(next)||VIN.test(norm(next)))break;
-        if(m.field.key==='holderAddress'&&!/[\p{L}]/u.test(next))break;
+        if(m.field.key==='holderAddress'&&(!addressLine(next)||postalLine(v.split('\n').at(-1))))break;
         v+='\n'+next;
       }
     }
@@ -135,27 +158,79 @@ function flatCandidates(recognized,map){
 // borrow text when there is another field label closer to it.
 function spatialCandidates(observations,map){
   const boxes=observations.filter(o=>o&&typeof o.text==='string'&&[o.x,o.y,o.width,o.height].every(Number.isFinite));
-  const anchors=[],values=[];
+  const anchors=[],values=[],allLabels=[];
+  const cy=b=>b.y+b.height/2;
+  const sameRow=(a,b)=>Math.abs(cy(a)-cy(b))<=Math.max(.008,Math.max(a.height,b.height)*.68);
   for(const box of boxes){
     const pieces=splitLabeledLine(clean(box.text));
     const m=matchLabel(pieces[0]||'');
     if(m){
-      if(m.field&&m.rest)add(map,valuesFor(m.field,m.rest,m.combined));
-      if(m.field&&!m.rest)anchors.push({...box,...m});
+      const label={...box,...m};
+      allLabels.push(label);
+      // Holder address needs the same continuation logic even if Vision
+      // joined the field code with the first line into a single observation.
+      if(m.field&&isHolder(m.field)&&pieces.length===1)anchors.push(label);
+      else {
+        if(m.field&&m.rest)add(map,valuesFor(m.field,m.rest,m.combined));
+        if(m.field&&!m.rest)anchors.push(label);
+      }
       for(const piece of pieces.slice(1)){const p=matchLabel(piece);if(p?.field&&p.rest)add(map,valuesFor(p.field,p.rest,p.combined));}
-    }else if(!headings.test(box.text)&&!empty.test(box.text))values.push(box);
+    }else if(!headings.test(box.text)&&!empty.test(box.text))values.push({...box,text:clean(box.text)});
   }
   function distance(a,b){
-    const dy=(b.y+b.height/2)-(a.y+a.height/2);
+    const dy=cy(b)-cy(a);
     const dx=b.x-(a.x+a.width);
-    if(dx>=-.009&&dx<.14&&Math.abs(dy)<Math.max(.009,Math.max(a.height,b.height)*.68))
+    if(dx>=-.009&&dx<.14&&sameRow(a,b))
       return Math.max(0,dx)+Math.abs(dy)*3;
     const gap=b.y-(a.y+a.height);
     if(gap>=-.005&&gap<.045&&Math.abs(b.x-a.x)<.035)
       return .035+Math.max(0,gap)*1.6+Math.abs(b.x-a.x)*2;
     return Infinity;
   }
+  // Work within the holder's own column. Other printed labels, including
+  // those already carrying their value, delimit that column and block it.
+  function holderSpatial(a){
+    const rightEdge=Math.min(a.x+.52,...allLabels.filter(o=>o!==a&&sameRow(a,o)&&o.x>a.x+.015).map(o=>o.x-.005));
+    const later=allLabels.filter(o=>o!==a&&o.y>a.y+Math.max(.007,a.height*.60)&&o.x>=a.x-.04&&o.x<Math.min(rightEdge,a.x+.13));
+    const bottom=Math.min(a.y+.17,...later.map(o=>o.y-.003));
+    const usable=b=>b.x>=a.x-.035&&b.x<rightEdge&&b.y<bottom&&holderText(b.text)&&
+      !allLabels.some(o=>o!==a&&o.x>a.x+.02&&o.x<=b.x+.004&&sameRow(o,b)&&o.y<bottom);
+    const plausible=b=>Object.keys(valuesFor(a.field,b.text)).length>0;
+    // Join adjacent OCR fragments on one text line, including house number
+    // and postal-code fragments, before validating a holder value.
+    const fragments=values.filter(usable).sort((b,c)=>b.x-c.x||b.y-c.y);
+    const rows=[];
+    for(const b of fragments){
+      const row=rows.find(r=>sameRow(r,b)&&b.x>=r.x+r.width-.008&&b.x-(r.x+r.width)<=Math.max(.026,r.height*2.0));
+      if(row){
+        row.text+=' '+b.text;row.width=b.x+b.width-row.x;
+      }else rows.push({...b});
+    }
+    let v=a.rest,first=a;
+    if(!v){
+      let candidates=rows.filter(b=>plausible(b)&&sameRow(a,b)&&b.x>=a.x+a.width-.012)
+        .sort((b,c)=>b.x-c.x||Math.abs(cy(a)-cy(b))-Math.abs(cy(a)-cy(c)));
+      if(!candidates.length)candidates=rows.filter(b=>plausible(b)&&b.y>=a.y+a.height-.006&&b.y-a.y<Math.max(.085,a.height*4.5)&&
+        !allLabels.some(o=>o!==a&&distance(o,b)<.055)).sort((b,c)=>b.y-c.y||b.x-c.x);
+      if(!candidates.length)return;
+      first=candidates.shift();v=first.text;
+    }
+    if(a.field.key==='holderAddress'){
+      let lastY=first.y,lastH=first.height;
+      const minX=a.rest?a.x-.02:first.x-.045;
+      const maxX=a.rest?Math.min(rightEdge,a.x+a.width+.045):Math.min(rightEdge,first.x+.075);
+      const rest=rows.filter(b=>b!==first&&b.y>first.y+Math.max(.006,first.height*.55)&&b.x>=minX&&b.x<=maxX&&addressLine(b.text))
+        .sort((b,c)=>b.y-c.y||b.x-c.x);
+      for(const b of rest){
+        if(b.y-lastY>Math.max(.055,lastH*3.2)||b.y-lastY<Math.max(.005,lastH*.55)||postalLine(v.split('\n').at(-1)))break;
+        v+='\n'+b.text;lastY=b.y;lastH=b.height;
+        if(v.split('\n').length>=3)break;
+      }
+    }
+    add(map,valuesFor(a.field,v,a.combined));
+  }
   for(const a of anchors){
+    if(isHolder(a.field)){holderSpatial(a);continue;}
     const options=values.map(b=>({b,d:distance(a,b)})).filter(({b,d})=>Number.isFinite(d)&&!anchors.some(other=>other!==a&&distance(other,b)+.004<d)).sort((x,y)=>x.d-y.d);
     const first=options[0];
     if(!first||options[1]&&options[1].d-first.d<.005)continue;
@@ -168,13 +243,27 @@ function spatialCandidates(observations,map){
   }
   if(!map.has('vin'))for(const b of boxes){const v=norm(b.text);if(VIN.test(v))add(map,{vin:v});}
 }
+// Crops can split the same address into a street-only or town-only fragment.
+// Prefer a full OCR value only when it contains the other value verbatim as
+// whole words; real contradictions remain explicit review choices.
+function distinctCandidates(key,values){
+  const options=[...values.values()];
+  if(key!=='holderAddress')return options;
+  const compact=v=>norm(v).replace(/\s+/g,' ');
+  const unique=new Map();
+  for(const v of options){
+    const k=compact(v),old=unique.get(k);
+    if(!old||v.split('\n').length>old.split('\n').length)unique.set(k,v);
+  }
+  return [...unique.entries()].filter(([short])=>!(/\d/.test(short)&&[...unique.keys()].some(full=>full.length>short.length&&(' '+full+' ').includes(' '+short+' ')))).map(([,v])=>v);
+}
 function parseVehicleDocumentDetailed(recognized){
   const map=new Map();
   if(Array.isArray(recognized)&&recognized.some(v=>v&&typeof v==='object')) spatialCandidates(recognized,map);
   else flatCandidates(recognized,map);
   const suggestions={},conflicts={};
   for(const [k,values] of map){
-    const options=[...values.values()];
+    const options=distinctCandidates(k,values);
     if(options.length===1)suggestions[k]=options[0];else conflicts[k]=options;
   }
   return {suggestions,conflicts};
@@ -184,7 +273,7 @@ function mergeRecognition(results) {
   const map=new Map();
   for(const r of results){add(map,r.suggestions||{});for(const [k,vs] of Object.entries(r.conflicts||{}))for(const v of vs)add(map,{[k]:v});}
   const suggestions={},conflicts={};
-  for(const [k,vs] of map){const options=[...vs.values()];if(options.length===1)suggestions[k]=options[0];else conflicts[k]=options;}
+  for(const [k,vs] of map){const options=distinctCandidates(k,vs);if(options.length===1)suggestions[k]=options[0];else conflicts[k]=options;}
   // Never apply a full TSN when its derived first three characters disagree.
   if(suggestions.tsnFull&&suggestions.tsn!==suggestions.tsnFull.slice(0,3)){
     conflicts.tsnFull=[suggestions.tsnFull];delete suggestions.tsnFull;
@@ -198,4 +287,15 @@ function validateKba({hsn='',tsn='',tsnFull=''}) {
   if(full&&(!/^[A-Z0-9]{3,8}$/.test(full)||t&&full.slice(0,3)!==t))return 'Der vollständige Code 2.2 muss zur TSN passen.';
   return '';
 }
-module.exports={parseVehicleDocument,parseVehicleDocumentDetailed,mergeRecognition,validateKba,validators};
+// Use a fallback even if technical fields are plentiful: holder completeness
+// is independently important. When general OCR is already useful, only use
+// fallback candidates for holder fields so technical values stay unchanged.
+function needsHolderField(result,key){
+  const v=result.suggestions?.[key];
+  return !v||key==='holderAddress'&&!/(?:^|\s)\d{4,5}\s+\p{L}/u.test(v);
+}
+function needsHolderFallback(result){return HOLDER_KEYS.some(k=>needsHolderField(result,k));}
+function holderOnly(result,missingFrom){
+  return Object.fromEntries(['suggestions','conflicts'].map(section=>[section,Object.fromEntries(Object.entries(result[section]||{}).filter(([k])=>HOLDER_KEYS.includes(k)&&(!missingFrom||needsHolderField(missingFrom,k))))]));
+}
+module.exports={parseVehicleDocument,parseVehicleDocumentDetailed,mergeRecognition,validateKba,validators,HOLDER_KEYS,needsHolderFallback,holderOnly};

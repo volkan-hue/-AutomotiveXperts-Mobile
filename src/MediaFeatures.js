@@ -6,7 +6,7 @@ import {ImageManipulator, SaveFormat} from 'expo-image-manipulator';
 // The native OCR module is not present in Expo Go; keep manual entry functional there.
 let ocr;
 try { ocr = require('expo-text-extractor'); } catch { ocr = null; }
-import {parseVehicleDocumentDetailed,mergeRecognition} from './vehicleDocument';
+import {parseVehicleDocumentDetailed,mergeRecognition,HOLDER_KEYS,needsHolderFallback,holderOnly} from './vehicleDocument';
 import {GROUPS,FIELD_BY_KEY,fieldLabel,CORE_KEYS} from './vehicleFields';
 let spatialOcr;
 try { spatialOcr=require('expo-modules-core').requireOptionalNativeModule('AxDocumentOcr'); } catch { spatialOcr=null; }
@@ -78,7 +78,7 @@ function useMediaTask(onActivity,disabled) {
 export function VehicleScan({onApply,disabled,onActivity}) {
   const [review,setReview]=useState(null);
   const {working,run}=useMediaTask(onActivity,disabled);
-  const scan=source=>run(async()=>{
+  const scan=(source,scope='all')=>run(async()=>{
     if(!spatialOcr&&!ocr?.isSupported) {Alert.alert('Texterkennung nicht verfügbar','Bitte trage die Daten manuell ein oder nutze den AutomotiveXperts-TestFlight-Build.'); return;}
     const [image]=await pickImages(source,{scan:true});
     if(!image) return;
@@ -95,12 +95,18 @@ export function VehicleScan({onApply,disabled,onActivity}) {
           if(Array.isArray(observations))passes=observations.map(pass=>parseVehicleDocumentDetailed(pass));
         } catch { /* use the existing on-device text scanner if Vision layout fails */ }
       }
-      // The old engine remains a fallback on builds/platforms without our
-      // native layout module, or when layout OCR detects nothing useful.
-      if(!passes.some(r=>Object.keys(r.suggestions).length>=6)&&ocr?.isSupported) {
-        try { passes.push(parseVehicleDocumentDetailed(await ocr.extractTextFromImage(normalized.uri))); } catch { if(!passes.length)throw new Error('OCR nicht verfügbar'); }
+      // A useful technical scan alone is not enough: explicitly check the
+      // three holder fields and try the second local recognizer if needed.
+      const spatialResult=mergeRecognition(passes);
+      const hasTechnical=Object.keys(spatialResult.suggestions).filter(k=>!HOLDER_KEYS.includes(k)).length>=6;
+      if((!hasTechnical||needsHolderFallback(spatialResult))&&ocr?.isSupported) {
+        try {
+          const fallback=parseVehicleDocumentDetailed(await ocr.extractTextFromImage(normalized.uri));
+          passes.push(hasTechnical?holderOnly(fallback,spatialResult):fallback);
+        } catch { if(!passes.length)throw new Error('OCR nicht verfügbar'); }
       }
       result=mergeRecognition(passes);
+      if(scope==='holder')result=holderOnly(result);
     } finally {
       for (const uri of [normalized?.uri,image.uri]) {
         if (uri && FS.cacheDirectory && uri.startsWith(FS.cacheDirectory)) {
@@ -109,7 +115,9 @@ export function VehicleScan({onApply,disabled,onActivity}) {
       }
     }
     if(!Object.keys(result.suggestions).length&&!Object.keys(result.conflicts).length) {
-      Alert.alert('Keine verlässlichen Daten erkannt','Fotografiere den Schein bei gutem Licht, flach und ohne Spiegelungen. Du kannst Halter- und Technikbereich auch einzeln fotografieren.');return;
+      Alert.alert('Keine verlässlichen Daten erkannt',scope==='holder'?'Fotografiere die Felder C.1.1, C.1.2 und C.1.3 zusammen mit dem vollständigen Namen und der Anschrift.':'Fotografiere den Schein bei gutem Licht, flach und ohne Spiegelungen. Du kannst Halter- und Technikbereich auch einzeln fotografieren.');
+      if(scope==='holder')setReview(previous=>previous||{suggestions:{},conflicts:{}});
+      return;
     }
     setReview(previous=>mergeRecognition(previous?[previous,result]:[result]));
   });
@@ -125,19 +133,24 @@ export function VehicleScan({onApply,disabled,onActivity}) {
     <Text style={s.hint}>Schein vollständig auffalten, gut ausleuchten und gerade fotografieren. Bei kleinen Schriften Halterbereich und technische Hälfte einzeln scannen. Die Vorschläge werden bis zur Übernahme gesammelt. Sicherheitsabdeckung geschlossen lassen.</Text>
     <Action title={review?'Weiteren Bereich fotografieren':'Fahrzeugschein fotografieren'} primary onPress={()=>scan('camera')} disabled={disabled||working}/>
     <Action title={review?'Weiteres Bild aus Galerie':'Fahrzeugschein aus Galerie'} onPress={()=>scan('gallery')} disabled={disabled||working}/>
+    {(!review||needsHolderFallback(review))&&<>
+      <Text style={s.hint}>Name oder Anschrift fehlt? Fotografiere C.1.1–C.1.3 als Nahaufnahme, inklusive Feldcodes und vollständiger Anschrift. Nur die Halterdaten werden ergänzt.</Text>
+      <Action title="Halterbereich fotografieren" onPress={()=>scan('camera','holder')} disabled={disabled||working}/>
+      <Action title="Halterbereich aus Galerie" onPress={()=>scan('gallery','holder')} disabled={disabled||working}/>
+    </>}
     {working&&<ActivityIndicator color="#fff" accessibilityLabel="Fahrzeugschein wird verarbeitet"/>}
     {review&&<View style={s.preview}><Text style={s.title}>Erkannte Daten prüfen ({Object.keys(selected).length})</Text>
       <Text style={s.hint}>Vergleiche jeden Vorschlag mit dem Original. Du kannst Werte korrigieren oder leeren. Leere und nicht erkannte Felder werden nicht überschrieben.</Text>
       {Object.keys(review.conflicts).length>0&&<Text style={s.limit}>Mehrdeutige Werte: Bitte den richtigen Wert auswählen oder später manuell eintragen.</Text>}
       {GROUPS.map(group=>{
-        const fields=group.fields.filter(f=>Object.prototype.hasOwnProperty.call(review.suggestions,f.key)||Object.prototype.hasOwnProperty.call(review.conflicts,f.key));
+        const fields=group.fields.filter(f=>HOLDER_KEYS.includes(f.key)||Object.prototype.hasOwnProperty.call(review.suggestions,f.key)||Object.prototype.hasOwnProperty.call(review.conflicts,f.key));
         if(!fields.length)return null;
         return <View key={group.title}><Text style={s.groupTitle}>{group.title}</Text>
           {fields.map(f=><View key={f.key} style={s.info}>
             <Text style={s.hint}>{fieldLabel(f)}</Text>
             {review.conflicts[f.key]?.map(value=><Action key={value} title={value} disabled={disabled||working} onPress={()=>resolve(f.key,value)}/>)}
             <TextInput value={review.suggestions[f.key]||''} accessibilityLabel={fieldLabel(f)+' prüfen'} editable={!disabled&&!working}
-              placeholder={review.conflicts[f.key]?'Korrekten Wert eingeben':'Nicht übernehmen'} placeholderTextColor="#A2ACB8"
+              placeholder={review.conflicts[f.key]?'Korrekten Wert eingeben':HOLDER_KEYS.includes(f.key)?'Nicht erkannt – ergänzen oder erneut scannen':'Nicht übernehmen'} placeholderTextColor="#A2ACB8"
               autoCapitalize={['vin','plate','tsn','tsnFull'].includes(f.key)?'characters':'sentences'} multiline={!!f.multiline}
               style={s.scanInput} onChangeText={value=>resolve(f.key,value)}/>
           </View>)}

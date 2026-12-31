@@ -15,12 +15,14 @@ public class AxDocumentOcrModule: Module {
         throw NSError(domain: "AxDocumentOcr", code: 1, userInfo: [NSLocalizedDescriptionKey: "Bild konnte nicht geöffnet werden."])
       }
       // Input is already rendered upright by ImageManipulator. Read full
-      // image plus overlapping left/right crops to resolve tiny field codes.
+      // image plus overlapping vertical and horizontal crops to resolve tiny field codes and multi-line holder text.
       let width = CGFloat(image.width)
       let height = CGFloat(image.height)
       let regions = [CGRect(x: 0, y: 0, width: width, height: height),
                      CGRect(x: 0, y: 0, width: width * 0.60, height: height).integral,
-                     CGRect(x: width * 0.40, y: 0, width: width * 0.60, height: height).integral]
+                     CGRect(x: width * 0.40, y: 0, width: width * 0.60, height: height).integral,
+                     CGRect(x: 0, y: 0, width: width, height: height * 0.65).integral,
+                     CGRect(x: 0, y: height * 0.35, width: width, height: height * 0.65).integral]
       var passes: [[[String: Any]]] = []
       for (index, rect) in regions.enumerated() {
         guard let cropped = image.cropping(to: rect) else { continue }
