@@ -3,6 +3,10 @@
 Expo-/React-Native-App für Fahrzeugerfassung und Gutachtenentwürfe.
 
 ## Funktionen
+- Arbeitsübersicht mit offenen Entwürfen, zur Prüfung markierten Vorgängen, zuletzt bearbeiteten Gutachten sowie Fahrzeugverwaltung.
+- Fünf frei navigierbare Bereiche je Vorgang: Auftrag (inkl. Anspruchsteller, Versicherung und Schadendaten), Fahrzeug, Besichtigung/Schaden, Fotodokumentation, Übersicht/Prüfung.
+- Suche und Filter nach Aktennummer, Kontakt, Schadennummer, Versicherung und Fahrzeug. Trennung von Altschaden und Vorschaden; optionale manuelle Kalkulationswerte.
+- „Zur Prüfung“ ist ein lokaler Bearbeitungsstatus, kein fertig erstelltes oder freigegebenes Gutachten. Änderungen setzen den Vorgang wieder auf „Entwurf“.
 - Fahrzeugdaten inkl. KBA-Schlüsselnummer (HSN, TSN), Erstzulassung, FIN.
 - Fahrzeugschein (Zulassungsbescheinigung Teil I) fotografieren oder aus Galerie auswählen. Lokale Texterkennung; erkannte Vorschläge werden erst nach ausdrücklicher Übernahme in die editierbaren Felder eingefügt.
 - Fahrzeug- und Schadenfotos per Kamera oder Galerie mit geführter Aufnahmeliste (Front und Heck je Mitte/links/rechts, FIN, Kilometerstand, Schadensbereiche, Alt- und Vorschaden sowie sonstige Fotos). Permanente Kategoriezuordnung pro Bild, Fortschritt, Vorschau und nachträgliche Zuordnung. Bis zu 30 Bilder pro Datensatz. Bestehende Bilder ohne Kategorie bleiben als „Nicht zugeordnet“ erhalten.
@@ -10,7 +14,7 @@ Expo-/React-Native-App für Fahrzeugerfassung und Gutachtenentwürfe.
 
 ## Entwicklung
 - `npm ci`
-- `npm test`: synthetische Parser-, KBA- und Fotokategorie-Tests.
+- `npm test`: synthetische Parser-, KBA-, Fotokategorie- und Gutachtenablauf-Tests.
 - `npx expo-doctor`, `npx expo export --platform ios`
 - Für OCR ist ein eigener nativer Entwicklungs- oder TestFlight-Build nötig; Expo Go bietet nur manuelle Dateneingabe.
 
