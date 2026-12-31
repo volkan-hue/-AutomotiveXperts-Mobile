@@ -1,0 +1,138 @@
+// Local beta ledger. Currency operations use integer cents, not floats.
+const {parseGermanDate,formatGermanDate}=require('./reportDates');
+const PROVIDERS=[
+ {id:'CARTV',label:'CARTV',url:'https://www.cartv.eu/restwertermittlung/',kind:'Restwert'},
+ {id:'AUTOonline',label:'AUTOonline',url:'https://www.autoonline.de/',kind:'Restwert'},
+ {id:'VALUEpilot',label:'VALUEpilot',url:'https://www.audatex.de/sachverstaendige/valuepilot',kind:'Wiederbeschaffungswert'},
+ {id:'regional',label:'Regionaler Händler',kind:'Restwert'},
+];
+const FEE_SOURCES=[
+ {id:'own',label:'Eigene Honorartabelle'},
+ {id:'bvsk',label:'BVSK · Honorarbefragung',url:'https://honorarrechner.bvsk.de/'},
+ {id:'vks',label:'VKS · Honorarumfrage',url:'https://www.vks-24.de/honorartableau-honorarumfrage/'},
+];
+const freshOffice=()=>({version:1,profile:{name:'',address:'',taxId:'',iban:'',email:''},tables:{},invoices:[],offers:[],documents:[]});
+const id=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,12);
+function money(value,{optional=false}={}){
+ const raw=String(value??'').trim();
+ if(!raw&&optional)return 0;
+ let normalized=raw;
+ if(/^\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?$/.test(raw))normalized=raw.replace(/\./g,'').replace(',','.');
+ else if(/^\d+(?:[,.]\d{1,2})?$/.test(raw))normalized=raw.replace(',','.');
+ else throw Error('Bitte einen gültigen, nicht negativen Eurobetrag eingeben.');
+ const [whole,fraction='']=normalized.split('.');
+ const cents=Number(whole)*100+Number(fraction.padEnd(2,'0'));
+ if(!Number.isSafeInteger(cents)||cents>10000000000)throw Error('Betrag liegt außerhalb des zulässigen Bereichs.');
+ return cents;
+}
+const euro=cents=>(Number(cents)/100).toLocaleString('de-DE',{style:'currency',currency:'EUR'});
+const amount=cents=>(Number(cents)/100).toFixed(2).replace('.',',');
+function feeBasis(report,mode){
+ if(mode==='total')return money(report?.replacementValue);
+ return money(report?.repairCost)+money(report?.depreciation,{optional:true});
+}
+function parseTable(text){
+ const rows=String(text||'').trim().split(/\r?\n/).filter(x=>x.trim()).map((line,i)=>{
+  const cells=line.split(';');
+  if(cells.length!==2)throw Error('Zeile '+(i+1)+': Schadengrenze;Honorar eingeben.');
+  return {limit:money(cells[0]),fee:money(cells[1])};
+ });
+ if(!rows.length)throw Error('Bitte mindestens eine Honorartabellenzeile eingeben.');
+ if(rows.some((r,i)=>!r.limit||!r.fee||(i>0&&r.limit<=rows[i-1].limit)))throw Error('Grenzen müssen positiv und streng aufsteigend sein; Honorare müssen positiv sein.');
+ return rows;
+}
+function suggestFee(rows,basis){
+ if(!Number.isSafeInteger(basis)||basis<=0)throw Error('Eine positive Schadenhöhe ist erforderlich.');
+ const row=rows?.find(r=>basis<=r.limit);
+ if(!row)throw Error('Keine passende Honorarklasse. Tabelle ergänzen oder Grundhonorar manuell erfassen.');
+ return row.fee;
+}
+function lineItem(label,quantity,unit){
+ const qty=Number(String(quantity).trim().replace(',','.'));
+ if(!String(label||'').trim()||!/^\d+(?:[,.]\d{1,2})?$/.test(String(quantity).trim())||qty<=0||qty>100000)throw Error('Jede Position benötigt eine Bezeichnung und positive Menge (max. 100.000).');
+ const cents=money(unit);
+ const total=Math.round(Math.round(qty*100)*cents/100);
+ if(!Number.isSafeInteger(total)||total>10000000000)throw Error('Positionsbetrag zu hoch.');
+ return {label:label.trim(),quantity:qty,unit:cents,total};
+}
+function totals(items,vat){
+ if(vat!==19&&vat!==0&&vat!==7)throw Error('Unbekannter Steuersatz.');
+ const net=items.reduce((sum,item)=>sum+item.total,0);
+ if(!Number.isSafeInteger(net)||net>10000000000)throw Error('Gesamtsumme zu hoch.');
+ const tax=Math.round(net*vat/100);
+ return {net,tax,gross:net+tax};
+}
+function nextInvoiceNumber(invoices,date){
+ const prefix='RE-'+date.getFullYear()+'-';
+ const max=Math.max(0,...invoices.map(x=>typeof x.number==='string'&&x.number.startsWith(prefix)&&/^\d{1,9}$/.test(x.number.slice(prefix.length))?Number(x.number.slice(prefix.length)):0));
+ return prefix+String(max+1).padStart(4,'0');
+}
+function requireFields(record,keys){
+ if(keys.some(k=>!String(record?.[k]||'').trim()))throw Error('Bitte alle benötigten Pflichtangaben ergänzen.');
+}
+function dateKey(value){
+ const d=parseGermanDate(value);
+ if(!d)throw Error('Bitte ein gültiges Datum (TT.MM.JJJJ) eingeben.');
+ return d.getFullYear()*10000+(d.getMonth()+1)*100+d.getDate();
+}
+function createInvoice(office,form,now=new Date()){
+ requireFields(office.profile,['name','address','taxId']);
+ requireFields(form,['recipient','address','serviceDate','issueDate','dueDate']);
+ const issueDate=parseGermanDate(form.issueDate);
+ if(!issueDate)throw Error('Ungültiges Rechnungsdatum.');
+ if(dateKey(form.dueDate)<dateKey(form.issueDate))throw Error('Zahlungsfrist muss am oder nach dem Rechnungsdatum liegen.');
+ dateKey(form.serviceDate);
+ const vat=Number(form.vat);
+ if(vat===0&&!String(form.taxNote||'').trim())throw Error('Bei 0 % bitte den zutreffenden steuerlichen Hinweis angeben.');
+ const items=form.items.map(r=>lineItem(r.label,r.quantity,r.unit));
+ const sums=totals(items,vat);
+ if(!items.length||sums.gross<=0)throw Error('Mindestens eine positive Rechnungsposition ist erforderlich.');
+ return {id:id(),number:nextInvoiceNumber(office.invoices,issueDate),createdAt:now.toISOString(),reportId:form.reportId||'',caseNumber:form.caseNumber||'',recipient:form.recipient.trim(),address:form.address.trim(),issuer:{...office.profile},serviceDate:form.serviceDate,issueDate:form.issueDate,dueDate:form.dueDate,vat,taxNote:form.taxNote||'',items,...sums,payments:[],reminders:[],feeSource:form.feeSource||''};
+}
+const paid=invoice=>invoice.payments.reduce((sum,p)=>sum+p.amount,0);
+const outstanding=invoice=>invoice.gross-paid(invoice);
+function status(invoice,today=formatGermanDate(new Date())){
+ if(outstanding(invoice)===0)return 'Bezahlt';
+ if(dateKey(today)>dateKey(invoice.dueDate))return 'Überfällig';
+ return paid(invoice)>0?'Teilbezahlt':'Offen';
+}
+function recordPayment(invoice,form,today=formatGermanDate(new Date())){
+ const value=money(form.amount);dateKey(form.date);
+ if(dateKey(form.date)>dateKey(today))throw Error('Zahlungsdatum darf nicht in der Zukunft liegen.');
+ if(value<=0||value>outstanding(invoice))throw Error('Zahlung muss positiv sein und darf den offenen Betrag nicht überschreiten.');
+ return {...invoice,payments:[...invoice.payments,{id:id(),amount:value,date:form.date,note:String(form.note||'').trim()}]};
+}
+function reminderDraft(invoice,date,stage,deadline,fee='0'){
+ dateKey(date);dateKey(deadline);
+ if(dateKey(date)<=dateKey(invoice.dueDate)||outstanding(invoice)<=0)throw Error('Erinnerungsentwurf nur für überfällige offene Rechnungen.');
+ if(dateKey(deadline)<=dateKey(date))throw Error('Neue Frist muss nach dem Entwurfsdatum liegen.');
+ if(!['Zahlungserinnerung','1. Mahnung','2. Mahnung','3. Mahnung'].includes(stage))throw Error('Unbekannte Mahnstufe.');
+ return {id:id(),date,stage,deadline,fee:money(fee,{optional:true}),balance:outstanding(invoice)};
+}
+function createOffer(form){
+ const provider=PROVIDERS.find(x=>x.id===form.provider);
+ requireFields(form,['reportId','date','reference']);
+ if(!provider)throw Error('Anbieter auswählen.');
+ const value=money(form.amount);if(value<=0)throw Error('Bitte positiven Angebotspreis angeben.');
+ dateKey(form.date);
+ if(form.validUntil&&dateKey(form.validUntil)<dateKey(form.date))throw Error('Gültigkeit liegt vor Angebotsdatum.');
+ return {id:id(),reportId:form.reportId,provider:provider.id,kind:provider.kind,amount:value,date:form.date,validUntil:form.validUntil||'',reference:form.reference.trim(),note:String(form.note||'').trim()};
+}
+function saveDocument(form){
+ requireFields(form,['title','recipient','text']);
+ return {id:id(),title:form.title.trim(),recipient:form.recipient.trim(),address:String(form.address||'').trim(),text:form.text.trim(),reportId:form.reportId||'',date:formatGermanDate(new Date())};
+}
+const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const newline=value=>esc(value).replace(/\r?\n/g,'<br>');
+function documentHtml(title,body,issuer={}){
+ return '<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><style>body{font-family:Arial,sans-serif;color:#14232e;font-size:12px;line-height:1.55}h1{font-size:23px;margin-top:30px}h2{font-size:15px}table{width:100%;border-collapse:collapse;margin:20px 0}td,th{padding:9px 5px;border-bottom:1px solid #ccc;text-align:left}td:last-child,th:last-child{text-align:right}.muted{color:#465865}.warn{border:1px solid #bd7500;color:#754800;padding:8px}.sum{font-weight:bold;font-size:15px}tr{page-break-inside:avoid}</style></head><body><p class="warn">AutomotiveXperts Beta · TESTDOKUMENT / ENTWURF · Nicht zur Abrechnung oder zum Versand im Echtbetrieb</p><p><strong>'+esc(issuer.name)+'</strong><br>'+newline(issuer.address)+'<br>'+esc(issuer.email)+'</p><h1>'+esc(title)+'</h1>'+body+'</body></html>';
+}
+function invoiceHtml(invoice){
+ const body='<p>'+esc(invoice.recipient)+'<br>'+newline(invoice.address)+'</p><p>Rechnungsnummer: '+esc(invoice.number)+'<br>Rechnungsdatum: '+esc(invoice.issueDate)+'<br>Leistungsdatum: '+esc(invoice.serviceDate)+'<br>Aktenzeichen: '+esc(invoice.caseNumber||'—')+'<br>Steuernummer / USt-IdNr.: '+esc(invoice.issuer.taxId)+'</p><table><thead><tr><th>Leistung</th><th>Menge</th><th>Einzel netto</th><th>Gesamt netto</th></tr></thead><tbody>'+invoice.items.map(x=>'<tr><td>'+esc(x.label)+'</td><td>'+esc(x.quantity.toLocaleString('de-DE'))+'</td><td>'+esc(euro(x.unit))+'</td><td>'+esc(euro(x.total))+'</td></tr>').join('')+'</tbody></table><p>Netto: '+esc(euro(invoice.net))+'<br>Umsatzsteuer '+invoice.vat+' %: '+esc(euro(invoice.tax))+'</p><p class="sum">Gesamt: '+esc(euro(invoice.gross))+'</p><p>'+newline(invoice.taxNote)+'</p><p>Zahlungsfrist: '+esc(invoice.dueDate)+'<br>IBAN: '+esc(invoice.issuer.iban)+'</p>';
+ return documentHtml('Rechnung '+invoice.number,body,invoice.issuer);
+}
+function reminderHtml(invoice,reminder){
+ return documentHtml(reminder.stage,'<p>'+esc(invoice.recipient)+'<br>'+newline(invoice.address)+'</p><p>Datum: '+esc(reminder.date)+'</p><p>Bezug: Rechnung '+esc(invoice.number)+' vom '+esc(invoice.issueDate)+'. Nach unserem derzeitigen Stand ist ein Betrag von '+esc(euro(reminder.balance))+' offen. Bitte prüfen Sie den Zahlungseingang und überweisen Sie den noch offenen Betrag bis zum '+esc(reminder.deadline)+'.</p>'+(reminder.fee?'<p>Zusätzliche Mahnkosten (vor Verwendung zu prüfen): '+esc(euro(reminder.fee))+'</p>':'')+'<p>IBAN: '+esc(invoice.issuer.iban)+'</p><p>Wenn die Überweisung bereits erfolgt ist, betrachten Sie dieses Schreiben bitte als gegenstandslos.</p>',invoice.issuer);
+}
+const extraHtml=(doc,issuer)=>documentHtml(doc.title,'<p>'+esc(doc.recipient)+'<br>'+newline(doc.address)+'</p><p>'+esc(doc.date)+'</p><p>'+newline(doc.text)+'</p>',issuer);
+module.exports={PROVIDERS,FEE_SOURCES,freshOffice,money,euro,amount,feeBasis,parseTable,suggestFee,lineItem,totals,nextInvoiceNumber,createInvoice,paid,outstanding,status,recordPayment,reminderDraft,createOffer,saveDocument,invoiceHtml,reminderHtml,extraHtml};
