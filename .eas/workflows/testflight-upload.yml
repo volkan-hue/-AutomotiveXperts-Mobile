@@ -1,0 +1,34 @@
+name: TestFlight - manual iOS upload
+
+# Manual only. No push/release trigger and no public App Store submission.
+on:
+  workflow_dispatch:
+    inputs:
+      build_number:
+        type: string
+        required: true
+        description: Exact iOS build number to upload
+      commit_hash:
+        type: string
+        required: true
+        description: Exact Git commit SHA of the verified iOS build
+
+jobs:
+  select_ios:
+    name: Select existing AutomotiveXperts iOS build
+    type: get-build
+    params:
+      platform: ios
+      profile: production
+      distribution: store
+      app_identifier: de.automotivexperts.mobile
+      app_build_version: ${{ inputs.build_number }}
+      git_commit_hash: ${{ inputs.commit_hash }}
+  upload_testflight:
+    name: Upload to TestFlight only
+    type: testflight
+    needs: [select_ios]
+    params:
+      build_id: ${{ needs.select_ios.outputs.build_id }}
+      profile: production
+      submit_beta_review: false
