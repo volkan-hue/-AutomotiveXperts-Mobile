@@ -1,3 +1,5 @@
+const {parseGermanDate}=require('./reportDates');
+const {zoneLabels}=require('./damageZones');
 const STEPS = [
   { id: 'case', title: 'Auftrag', short: 'Auftrag' },
   { id: 'vehicle', title: 'Fahrzeug', short: 'Fahrzeug' },
@@ -12,12 +14,13 @@ const DRAFT_FIELDS = {
   incidentDescription: '', inspectionDate: '', inspectionPlace: '',
   condition: '', damage: '', oldDamage: '', priorDamage: '', notes: '',
   repairCost: '', replacementValue: '', residualValue: '', depreciation: '',
-  status: 'Entwurf', photos: [],
+  status: 'Entwurf', photos: [], damageZones: [],
 };
 const filled = value => String(value ?? '').trim().length > 0;
 const draft = entry => ({
   ...DRAFT_FIELDS, ...entry,
   photos: Array.isArray(entry?.photos) ? entry.photos : [],
+  damageZones: Array.isArray(entry?.damageZones) ? entry.damageZones : [],
 });
 const isReviewed = report => report.status === 'Zur Prüfung';
 const vehicleName = v => v ? [v.make, v.model, v.plate].filter(Boolean).join(' · ') || v.vin || 'Fahrzeug' : 'Ohne Fahrzeug';
@@ -26,7 +29,7 @@ function progress(report, vehicle) {
   return [
     { ...STEPS[0], complete: filled(report.title) && filled(report.claimant) },
     { ...STEPS[1], complete: !!vehicle && (filled(vehicle.plate) || filled(vehicle.vin)) },
-    { ...STEPS[2], complete: filled(report.inspectionDate) && (filled(report.damage) || filled(report.condition)) },
+    { ...STEPS[2], complete: !!parseGermanDate(report.inspectionDate) && (filled(report.damage) || filled(report.condition) || zoneLabels(report.damageZones).length > 0) },
     { ...STEPS[3], complete: (report.photos?.length || 0) > 0 },
     { ...STEPS[4], complete: isReviewed(report) },
   ];
@@ -37,8 +40,9 @@ function reviewIssues(report, vehicle) {
   if (!filled(report.claimant)) issues.push('Auftraggeber / Anspruchsteller fehlt.');
   if (!vehicle) issues.push('Kein Fahrzeug zugeordnet.');
   else if (!filled(vehicle.plate) && !filled(vehicle.vin)) issues.push('Kennzeichen oder FIN fehlt.');
-  if (!filled(report.inspectionDate)) issues.push('Besichtigungsdatum fehlt.');
-  if (!filled(report.damage) && !filled(report.condition)) issues.push('Schaden oder Fahrzeugzustand fehlt.');
+  if (!parseGermanDate(report.inspectionDate)) issues.push('Gültiges Besichtigungsdatum fehlt.');
+  if (filled(report.incidentDate) && !parseGermanDate(report.incidentDate)) issues.push('Schadendatum ist ungültig.');
+  if (!filled(report.damage) && !filled(report.condition) && !zoneLabels(report.damageZones).length) issues.push('Schaden oder Fahrzeugzustand fehlt.');
   if (!(report.photos?.length || 0)) issues.push('Keine Fotos im Gutachten erfasst.');
   return issues;
 }

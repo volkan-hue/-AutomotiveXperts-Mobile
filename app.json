@@ -27,7 +27,9 @@
           "photosPermission": "AutomotiveXperts benötigt ausgewählte Fotos, um Fahrzeuge und Schäden zu dokumentieren.",
           "microphonePermission": false
         }
-      ]
-    ]
+      ],
+      "@react-native-community/datetimepicker"
+    ],
+    "icon": "./assets/icon.png"
   }
 }

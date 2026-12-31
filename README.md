@@ -12,6 +12,13 @@ Expo-/React-Native-App für Fahrzeugerfassung und Gutachtenentwürfe.
 - Fahrzeug- und Schadenfotos per Kamera oder Galerie mit geführter Aufnahmeliste (Front und Heck je Mitte/links/rechts, FIN, Kilometerstand, Schadensbereiche, Alt- und Vorschaden sowie sonstige Fotos). Permanente Kategoriezuordnung pro Bild, Fortschritt, Vorschau und nachträgliche Zuordnung. Bis zu 30 Bilder pro Datensatz. Bestehende Bilder ohne Kategorie bleiben als „Nicht zugeordnet“ erhalten.
 - Bestehende Entwürfe behalten denselben lokalen Storage-Key. Neue Fotos werden beim Speichern in den App-Dokumentordner kopiert. Entfernte Anhänge werden erst nach erfolgreich gespeichertem Entwurf aufgeräumt.
 
+- Automatische lokale Aktennummern (AX-JJJJ-NNNN, editierbar, nicht geräteübergreifend), Kalenderauswahl und kompakte 5-Schritt-Navigation.
+- Automatische Zwischenspeicherung von Gutachten einschließlich Schadensmarkierungen und dauerhafter Fotopfade; Fahrzeugformular weiterhin explizit speichern. Bei sofortigem erzwungenem Beenden vor Abschluss der Sicherung können Änderungen verloren gehen.
+- Originale, anklickbare Fahrzeug-Draufsicht mit 15 wählbaren Schadenszonen, Mehrfachauswahl und textlicher Liste.
+- Diktieren über die vorhandene iPhone-Tastatur (abhängig von iOS-Einstellungen; keine zusätzliche Sprachdienst-Integration).
+- Lokaler PDF-Entwurf mit Eingaben, ausgewählten Schadenszonen und beschrifteten Fahrzeug-/Gutachtenfotos. Export über das System-Teilen-Menü; keine Freigabe, Unterschrift oder automatische versicherungsrelevante Kalkulation.
+- Neues eigenes AX-App-Symbol.
+
 ## Entwicklung
 - `npm ci`
 - `npm test`: synthetische Parser-, KBA-, Fotokategorie- und Gutachtenablauf-Tests.
@@ -22,4 +29,4 @@ Expo-/React-Native-App für Fahrzeugerfassung und Gutachtenentwürfe.
 Vorhandenes Expo-Projekt und bestehende App Store Connect-ID bleiben unverändert. `eas build --platform ios --profile production` nutzt die remote verwaltete Buildnummer; `eas submit --platform ios --profile production --latest` übermittelt an das bestehende App Store Connect-Projekt. Vor der Freigabe den richtigen Build und die bestehende Einzeltestgruppe prüfen.
 
 ## Beta-Hinweise
-Die OCR ist ein Vorschlagswerkzeug, keine Garantie der korrekten Erkennung aller Felder. HSN und die ersten drei Zeichen der TSN werden als Zeichenketten gespeichert, nicht als Anfrage an eine externe Fahrzeugdatenbank. Keine Cloud-Synchronisierung, kein fertiges PDF-Gutachten, keine produktionsreife Absicherung für echte Kundendaten. Nur fiktive Testdaten verwenden. Vor Freigabe Kamerazugriff/Verweigerung, Galeriewahl, OCR und manuelle Korrektur, Bildpersistenz nach App-Neustart, Löschen/Abbrechen und Aktualisierung ohne Entwurfsverlust auf einem iPhone testen.
+Die OCR ist ein Vorschlagswerkzeug, keine Garantie der korrekten Erkennung aller Felder. HSN und die ersten drei Zeichen der TSN werden als Zeichenketten gespeichert, nicht als Anfrage an eine externe Fahrzeugdatenbank. Keine Cloud-Synchronisierung, nur ein als Entwurf gekennzeichnetes PDF, kein fachlich freigegebenes Gutachten, keine produktionsreife Absicherung für echte Kundendaten. Nur fiktive Testdaten verwenden. Vor Freigabe auf einem echten iPhone die neue Schadenskarte (Mehrfachauswahl und Neustart), Kalender, Zwischenspeicherung, PDF mit Fotos und das Teilen-Menü prüfen. Außerdem Kamerazugriff/Verweigerung, Galeriewahl, OCR und manuelle Korrektur, Bildpersistenz nach App-Neustart, Löschen/Abbrechen und Aktualisierung ohne Entwurfsverlust auf einem iPhone testen.

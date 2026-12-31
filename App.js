@@ -1,9 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, KeyboardAvoidingView, Platform, SafeAreaView, ScrollView, StatusBar, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, Alert, AppState, KeyboardAvoidingView, Platform, SafeAreaView, ScrollView, StatusBar, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {PhotoSection, VehicleScan, preparePhotos, removePhotoFiles, unusedPhotoPaths} from './src/MediaFeatures';
 import {validateKba} from './src/vehicleDocument';
 import {STEPS,TYPES,draft,progress,reviewIssues,filterReports,vehicleName,isReviewed} from './src/reportWorkflow';
+import CalendarField from './src/CalendarField';
+import DamageMap from './src/DamageMap';
+import {zoneLabels} from './src/damageZones';
+import {nextCaseNumber} from './src/reportDates';
+import {exportReportPdf} from './src/PdfExport';
+import {createRecordWriter} from './src/localRecords';
 
 const STORAGE_KEY = 'automotivexperts.local.drafts.v1';
 const emptyVehicle = () => ({ plate: '', make: '', model: '', vin: '', mileage: '', firstRegistration: '', hsn: '', tsn: '', photos: [] });
@@ -19,6 +25,7 @@ function Field({ label, value, onChangeText, multiline, keyboardType, autoCapita
   return <View style={s.field}>
     <Text style={s.label}>{label}</Text>
     <TextInput accessibilityLabel={label} editable={!disabled} placeholder={placeholder} value={String(value ?? '')} onChangeText={onChangeText} multiline={multiline} keyboardType={keyboardType} autoCapitalize={autoCapitalize} placeholderTextColor="#818B9B" style={[s.input, multiline && s.multiline]} />
+    {multiline&&Platform.OS==='ios'&&<Text style={s.dictation}>Tipp: Mikrofon der iPhone-Tastatur zum Diktieren verwenden.</Text>}
   </View>;
 }
 function Section({title,children}) {
@@ -34,6 +41,12 @@ const dateLabel = iso => { try {return iso ? new Date(iso).toLocaleDateString('d
 
 export default function App() {
   const [data, setData] = useState({ vehicles: [], reports: [] });
+  const dataRef=useRef({vehicles:[],reports:[]});
+  const writer=useRef(null);
+  const pendingAutosave=useRef(null);
+  const autoTimer=useRef(null);
+  const revision=useRef(0);
+  const [saveState,setSaveState]=useState('');
   const [ready, setReady] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -42,6 +55,7 @@ export default function App() {
   const [screen, setScreen] = useState('home');
   const [vehicle, setVehicle] = useState(emptyVehicle);
   const [report, setReport] = useState(emptyReport);
+  const reportRef=useRef(report);
   const [returnScreen, setReturnScreen] = useState('vehicles');
   const [reportReturnScreen, setReportReturnScreen] = useState('reports');
   const [selectedVehicle, setSelectedVehicle] = useState(null);
@@ -59,37 +73,55 @@ export default function App() {
       if (raw) {
         const parsed = JSON.parse(raw);
         if (!Array.isArray(parsed.vehicles) || !Array.isArray(parsed.reports)) throw new Error('Datenformat');
-        setData(parsed);
+        dataRef.current=parsed;setData(parsed);
       }
       setReady(true);
     } catch { setError('Lokale Entwürfe konnten nicht geladen werden. Bitte erneut versuchen.'); }
   }
   useEffect(() => { load(); }, []);
-  async function persistRecord(key, record) {
-    if (!ready || busy || mediaBusy || saveLock.current) return false;
-    saveLock.current = true; setBusy(true);
-    let prepared, committed=false, savedItem;
-    try {
-      prepared = await preparePhotos(record.photos || []);
-      const item = savedItem = {...record, photos:prepared.photos};
-      const next = {...data, [key]:[item, ...data[key].filter(old=>old.id!==item.id)]};
-      // Commit metadata first; never delete existing attachments before a successful commit.
-      await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-      committed=true; setData(next);
-      await removePhotoFiles(unusedPhotoPaths(data,next));
-      return item;
-    } catch {
-      if (committed) return savedItem;
-      if (prepared) await removePhotoFiles(prepared.created);
-      Alert.alert('Speichern fehlgeschlagen','Bitte versuche es erneut. Deine Eingaben bleiben geöffnet.');
-      return false;
-    } finally { saveLock.current=false; setBusy(false); }
+  if(!writer.current)writer.current=createRecordWriter({
+    getData:()=>dataRef.current,preparePhotos,removePhotoFiles,unusedPhotoPaths,
+    write:next=>AsyncStorage.setItem(STORAGE_KEY,JSON.stringify(next)),
+    onCommit:next=>{dataRef.current=next;setData(next);},
+  });
+  const queueRecord=(key,record)=>writer.current(key,record);
+  function cancelTimer() { if(autoTimer.current)clearTimeout(autoTimer.current);autoTimer.current=null; }
+  function flushAutosave() {
+    cancelTimer();
+    const pending=pendingAutosave.current;
+    if(!pending)return;
+    pendingAutosave.current=null;
+    queueRecord('reports',pending.item).then(saved=>{
+      if(reportRef.current.id===saved.id&&revision.current===pending.version) {
+        reportRef.current=saved;setReport(saved);setSaveState('Lokal gespeichert');
+      }
+    }).catch(()=>{
+      if(reportRef.current.id===pending.item.id&&revision.current===pending.version) {
+        pendingAutosave.current=pending;setSaveState('Sicherung fehlgeschlagen – erneut speichern');
+      }
+    });
+  }
+  useEffect(()=>{
+    const subscription=AppState.addEventListener('change',state=>{if(state!=='active')flushAutosave();});
+    return()=>{subscription.remove();cancelTimer();};
+  },[]);
+  async function persistRecord(key,record) {
+    if(!ready||saveLock.current||mediaBusy)return false;
+    saveLock.current=true;setBusy(true);
+    try {return await queueRecord(key,record);}
+    catch {Alert.alert('Speichern fehlgeschlagen','Bitte versuche es erneut. Deine Eingaben bleiben geöffnet.');return false;}
+    finally {saveLock.current=false;setBusy(false);}
   }
   function openVehicle(entry, from = 'vehicles') {
+    if(from==='reportForm')flushAutosave();
     setVehicle(entry ? { ...emptyVehicle(), ...entry, photos:Array.isArray(entry.photos) ? entry.photos : [] } : emptyVehicle()); setReturnScreen(from); setScreen('vehicleForm');
   }
   function openReport(entry, from = 'reports') {
-    setReport(draft(entry)); setStep(0); setVehicleQuery(''); setReportReturnScreen(from); setScreen('reportForm');
+    cancelTimer();pendingAutosave.current=null;revision.current++;
+    const assignedNumber=entry?null:nextCaseNumber(dataRef.current.reports);
+    const item=draft(entry||{id:makeId(),title:assignedNumber,assignedNumber,createdAt:new Date().toISOString()});
+    reportRef.current=item;setReport(item);setSaveState(entry?'Lokal gespeichert':'Noch nicht gespeichert');
+    setStep(0);setVehicleQuery('');setReportReturnScreen(from);setScreen('reportForm');
   }
   async function saveVehicle() {
     if (!vehicle.plate.trim() && !vehicle.make.trim() && !vehicle.vin.trim() && !(vehicle.hsn.trim() && vehicle.tsn.trim())) {
@@ -101,34 +133,56 @@ export default function App() {
     for (const key of ['plate', 'make', 'model', 'vin', 'mileage', 'firstRegistration', 'hsn', 'tsn']) item[key] = String(item[key] || '').trim();
     item.tsn = item.tsn.toUpperCase();
     if (await persistRecord('vehicles',item)) {
-      if (returnScreen === 'reportForm') setReport(r => ({ ...r, vehicleId: item.id, status:'Entwurf' }));
+      if (returnScreen === 'reportForm') updateReport({vehicleId:item.id});
       setScreen(returnScreen);
     }
   }
   function updateReport(patch) {
-    setReport(r=>({...r,...patch,status:'Entwurf'}));
+    const item={...reportRef.current,...patch,status:'Entwurf',updatedAt:new Date().toISOString()};
+    reportRef.current=item;setReport(item);setSaveState('Änderungen werden gesichert …');
+    const version=++revision.current;pendingAutosave.current={item,version};
+    cancelTimer();
+    if(patch.photos)flushAutosave();else autoTimer.current=setTimeout(flushAutosave,400);
   }
   function changeStep(index) {
     if (locked || saveLock.current) return;
     setStep(index); scroll.current?.scrollTo({y:0,animated:false});
   }
-  async function saveReport(status='Entwurf') {
-    if (!report.title.trim()) { setStep(0); scroll.current?.scrollTo({y:0,animated:false}); Alert.alert('Bezeichnung fehlt', 'Gib eine Bezeichnung oder Aktennummer ein.'); return; }
-    const linked = data.vehicles.find(v=>v.id===report.vehicleId);
-    if (status==='Zur Prüfung' && reviewIssues(report,linked).length) {
-      Alert.alert('Vorgang noch unvollständig','Bitte zuerst die offenen Angaben im Prüfschritt ergänzen.'); return;
+  async function saveReport(status='Entwurf',target='reports') {
+    if(saveLock.current||mediaBusy)return;
+    const current=reportRef.current;
+    const linked=dataRef.current.vehicles.find(v=>v.id===current.vehicleId);
+    if(status==='Zur Prüfung'&&reviewIssues(current,linked).length) {
+      Alert.alert('Vorgang noch unvollständig','Bitte zuerst die offenen Angaben im Prüfschritt ergänzen.');return;
     }
-    const item = { ...report, status, id: report.id || makeId(), title: report.title.trim(), updatedAt: new Date().toISOString() };
-    const saved = await persistRecord('reports',item);
-    if (saved) {
-      setReport(saved);
-      setFilter('Alle'); setQuery(''); setScreen('reports');
-    }
+    cancelTimer();pendingAutosave.current=null;revision.current++;
+    const item={...current,status,id:current.id||makeId(),title:String(current.title||'').trim()||current.assignedNumber||nextCaseNumber(dataRef.current.reports),updatedAt:new Date().toISOString()};
+    const saved=await persistRecord('reports',item);
+    if(saved){reportRef.current=saved;setReport(saved);setSaveState('Lokal gespeichert');setFilter('Alle');setQuery('');setScreen(target);}
+    else setSaveState('Sicherung fehlgeschlagen – erneut speichern');
+  }
+  async function shareDraft() {
+    if(saveLock.current||mediaBusy)return;
+    cancelTimer();pendingAutosave.current=null;revision.current++;
+    saveLock.current=true;setBusy(true);setSaveState('PDF wird erstellt …');
+    let committed=false;
+    try {
+      const current=reportRef.current;
+      const item={...current,title:String(current.title||'').trim()||current.assignedNumber||nextCaseNumber(dataRef.current.reports),updatedAt:new Date().toISOString()};
+      const saved=await queueRecord('reports',item);
+      committed=true;reportRef.current=saved;setReport(saved);
+      await exportReportPdf(saved,dataRef.current.vehicles.find(v=>v.id===saved.vehicleId));setSaveState('Lokal gespeichert');
+    } catch(e) {setSaveState(committed?'Lokal gespeichert · PDF fehlgeschlagen':'Sicherung fehlgeschlagen – erneut versuchen');Alert.alert('PDF konnte nicht erstellt werden','Bitte prüfe den Gerätespeicher und ob alle Fotos geöffnet werden können.');}
+    finally {saveLock.current=false;setBusy(false);}
   }
   function back() {
     if (busy || mediaBusy || saveLock.current) return;
-    if (screen === 'vehicleForm' || screen === 'reportForm') {
-      const target = screen === 'vehicleForm' ? returnScreen : reportReturnScreen;
+    if(screen==='reportForm'){
+      if(saveState==='Noch nicht gespeichert'){setScreen(reportReturnScreen);return;}
+      saveReport(isReviewed(reportRef.current)&&!reviewIssues(reportRef.current,dataRef.current.vehicles.find(v=>v.id===reportRef.current.vehicleId)).length?'Zur Prüfung':'Entwurf',reportReturnScreen);return;
+    }
+    if (screen === 'vehicleForm') {
+      const target = returnScreen;
       Alert.alert('Bearbeitung verlassen?', 'Nicht gespeicherte Änderungen gehen verloren.', [{ text: 'Weiter bearbeiten', style: 'cancel' }, { text: 'Verlassen', style: 'destructive', onPress: () => setScreen(target) }]);
     } else if (screen === 'vehicleDetail') setScreen('vehicles');
     else setScreen('home');
@@ -148,6 +202,7 @@ export default function App() {
       <View style={s.track}><View style={[s.fill,{width:(done/5*100)+'%'}]}/></View>
     </TouchableOpacity>;
   });
+  const df=(key,label)=><CalendarField key={key} label={label} value={report[key]} onChangeText={value=>updateReport({[key]:value})} disabled={locked}/>;
   const rf = (key,label,options={}) => <Field key={key} label={label} value={report[key]} onChangeText={value=>updateReport({[key]:value})} disabled={locked} {...options}/>;
   let body;
   if (!ready) body = <View style={s.center}>{error ? <><Text style={s.description}>{error}</Text><Button title="Erneut laden" primary onPress={load}/></> : <ActivityIndicator size="large" color="#8fe0cc"/>}</View>;
@@ -172,7 +227,7 @@ export default function App() {
     body = entry ? <><Text style={s.welcome}>{vehicleName(entry)}</Text>{vehicleFields.map(f => <View key={f.key} style={s.card}><Text style={s.label}>{f.label}</Text><Text style={s.cardTitle}>{entry[f.key] || 'Nicht erfasst'}</Text></View>)}<Button primary title="Bearbeiten" onPress={() => openVehicle(entry, 'vehicleDetail')}/></> : <Text style={s.description}>Fahrzeug nicht gefunden.</Text>;
   } else if (screen === 'vehicleForm') body = <><Text style={s.welcome}>{vehicle.id ? 'Fahrzeug bearbeiten' : 'Fahrzeug erfassen'}</Text>
     <VehicleScan disabled={busy || mediaBusy} onActivity={setMediaBusy} onApply={values=>setVehicle(v=>({...v,...values}))}/>
-    {vehicleFields.map(f => <Field key={f.key} label={f.label} value={vehicle[f.key]} disabled={locked} keyboardType={f.keyboardType} autoCapitalize={['plate','vin','tsn'].includes(f.key) ? 'characters' : 'sentences'} onChangeText={val => setVehicle(v => ({...v, [f.key]: val}))}/>)}
+    {vehicleFields.map(f => f.key==='firstRegistration'?<CalendarField key={f.key} label="Erstzulassung" value={vehicle[f.key]} disabled={locked} onChangeText={val=>setVehicle(v=>({...v,[f.key]:val}))}/>:<Field key={f.key} label={f.label} value={vehicle[f.key]} disabled={locked} keyboardType={f.keyboardType} autoCapitalize={['plate','vin','tsn'].includes(f.key) ? 'characters' : 'sentences'} onChangeText={val => setVehicle(v => ({...v, [f.key]: val}))}/>)}
     <PhotoSection title="Fahrzeugfotos" disabled={busy || mediaBusy} onActivity={setMediaBusy} photos={vehicle.photos} onChange={photos=>setVehicle(v=>({...v,photos}))}/>
     <Button primary title={busy ? 'Speichert …' : 'Fahrzeug speichern'} disabled={busy || mediaBusy} onPress={saveVehicle}/>
   </>;
@@ -185,18 +240,18 @@ export default function App() {
       {!results.length&&<Text style={s.description}>{data.reports.length?'Keine passenden Vorgänge.':'Noch keine Gutachten angelegt.'}</Text>}</>;
   } else if (screen === 'reportForm') body=<>
     <Text style={s.welcome}>{report.title.trim() || 'Neues Gutachten'}</Text>
-    <Text style={s.hint}>{isReviewed(report)?'Zur Prüfung':'Entwurf'} · {stages.filter(x=>x.complete).length} von 5 Bereichen</Text>
+    <Text style={s.hint}>{isReviewed(report)?'Zur Prüfung':'Entwurf'} · {stages.filter(x=>x.complete).length} von 5 Bereichen</Text><Text accessibilityLiveRegion="polite" style={[s.saveStatus,saveState.includes('fehlgeschlagen')&&s.issue]}>{saveState}</Text>
     <View style={s.track}><View style={[s.fill,{width:(stages.filter(x=>x.complete).length/5*100)+'%'}]}/></View>
-    <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={s.steps}>
+    <View style={s.steps}>
       {stages.map((stage,i)=><TouchableOpacity key={stage.id} accessibilityRole="button" accessibilityState={{selected:step===i,disabled:locked}} disabled={locked} onPress={()=>changeStep(i)} style={[s.step,step===i&&s.stepActive]}>
         <Text style={[s.stepNumber,stage.complete&&s.stepDone]}>{stage.complete?'✓':i+1}</Text><Text style={[s.stepText,step===i&&s.stepActiveText]}>{stage.short}</Text></TouchableOpacity>)}
-    </ScrollView>
+    </View>
     <Text style={s.sectionTitle}>{STEPS[step].title}</Text>
     {step===0&&<>
-      <Section title="Vorgang">{rf('title','Aktennummer / Bezeichnung *') }
+      <Section title="Vorgang">{rf('title','Aktennummer / Bezeichnung *')}<Text style={s.hint}>Automatisch vorgeschlagen, lokal und editierbar.</Text>
         <Text style={s.label}>Gutachtenart</Text><View style={s.wrap}>{TYPES.map(type=><Chip key={type} title={type} selected={report.type===type} disabled={locked} onPress={()=>updateReport({type})}/>)}</View>
       </Section><Section title="Auftraggeber / Anspruchsteller">{rf('claimant','Name / Firma')}{rf('phone','Telefon',{keyboardType:'phone-pad'})}{rf('email','E-Mail',{keyboardType:'email-address',autoCapitalize:'none'})}</Section>
-      <Section title="Versicherung & Ereignis">{rf('insurer','Versicherung')}{rf('claimNumber','Schadennummer')}{rf('incidentDate','Schadendatum (TT.MM.JJJJ)')}{rf('incidentPlace','Schadenort')}{rf('incidentDescription','Unfallhergang / Auftrag',{multiline:true})}</Section>
+      <Section title="Versicherung & Ereignis">{rf('insurer','Versicherung')}{rf('claimNumber','Schadennummer')}{df('incidentDate','Schadendatum')}{rf('incidentPlace','Schadenort')}{rf('incidentDescription','Unfallhergang / Auftrag',{multiline:true})}</Section>
     </>}
     {step===1&&<>
       {linkedVehicle ? <Section title="Zugeordnetes Fahrzeug">
@@ -210,8 +265,8 @@ export default function App() {
       </Section>}
     </>}
     {step===2&&<>
-      <Section title="Besichtigung">{rf('inspectionDate','Besichtigungsdatum (TT.MM.JJJJ)')}{rf('inspectionPlace','Besichtigungsort')}{rf('condition','Allgemeiner Fahrzeugzustand',{multiline:true})}</Section>
-      <Section title="Schadensaufnahme">{rf('damage','Schadensbereiche / Beschreibung',{multiline:true})}{rf('oldDamage','Altschäden (unrepariert)',{multiline:true})}{rf('priorDamage','Vorschäden / frühere Reparaturen',{multiline:true})}{rf('notes','Feststellungen / Notizen',{multiline:true})}</Section>
+      <Section title="Besichtigung">{df('inspectionDate','Besichtigungsdatum')}{rf('inspectionPlace','Besichtigungsort')}{rf('condition','Allgemeiner Fahrzeugzustand',{multiline:true})}</Section>
+      <Section title="Schadensaufnahme"><DamageMap value={report.damageZones} disabled={locked} onChange={damageZones=>updateReport({damageZones})}/>{rf('damage','Schadensbeschreibung',{multiline:true})}{rf('oldDamage','Altschäden (unrepariert)',{multiline:true})}{rf('priorDamage','Vorschäden / frühere Reparaturen',{multiline:true})}{rf('notes','Feststellungen / Notizen',{multiline:true})}</Section>
     </>}
     {step===3&&<PhotoSection title="Gutachtenfotos" disabled={locked} onActivity={setMediaBusy} photos={report.photos} onChange={photos=>updateReport({photos})}/>}
     {step===4&&<>
@@ -223,10 +278,10 @@ export default function App() {
         {rf('depreciation','Wertminderung (€)',{keyboardType:'decimal-pad'})}
       </Section><Section title="Prüfübersicht">
         <Fact label="Auftraggeber" value={report.claimant}/><Fact label="Gutachtenart" value={report.type}/><Fact label="Fahrzeug" value={linkedVehicle?vehicleName(linkedVehicle):''}/>
-        <Fact label="Besichtigung" value={report.inspectionDate}/><Fact label="Schaden" value={report.damage}/><Fact label="Altschäden" value={report.oldDamage}/><Fact label="Vorschäden" value={report.priorDamage}/><Fact label="Gutachtenfotos" value={String(report.photos.length)}/>
+        <Fact label="Besichtigung" value={report.inspectionDate}/><Fact label="Markierte Schadensbereiche" value={zoneLabels(report.damageZones).join(', ')}/><Fact label="Schaden" value={report.damage}/><Fact label="Altschäden" value={report.oldDamage}/><Fact label="Vorschäden" value={report.priorDamage}/><Fact label="Gutachtenfotos" value={String(report.photos.length)}/>
         {issues.length ? <><Text style={s.sectionTitle}>Noch offen</Text>{issues.map(issue=><Text key={issue} style={s.issue}>• {issue}</Text>)}</> : <Text style={s.success}>✓ Grundangaben zur Prüfung vorhanden</Text>}
         <Text style={s.hint}>„Zur Prüfung“ kennzeichnet einen lokalen Entwurf, kein rechtsgültiges oder fertig freigegebenes Gutachten.</Text>
-        <Button title="Zur Prüfung speichern" primary disabled={locked||issues.length>0} onPress={()=>saveReport('Zur Prüfung')}/>
+        <Button title="PDF-Entwurf erstellen / teilen" disabled={locked} onPress={shareDraft}/><Button title="Zur Prüfung speichern" primary disabled={locked||issues.length>0} onPress={()=>saveReport('Zur Prüfung')}/>
       </Section>
     </>}
     <View style={s.statRow}>{step>0&&<View style={s.grow}><Button title="‹ Vorheriger" disabled={locked} onPress={()=>changeStep(step-1)}/></View>}{step<STEPS.length-1&&<View style={s.grow}><Button title="Weiter ›" primary disabled={locked} onPress={()=>changeStep(step+1)}/></View>}</View>
@@ -237,7 +292,7 @@ export default function App() {
     <View style={s.header}><View style={s.rowBetween}><Text style={s.brand}>Automotive<Text style={s.brandAccent}>Xperts</Text></Text><Text style={s.headerTag}>MOBILE</Text></View>
     {!isList&&<TouchableOpacity accessibilityRole="button" disabled={locked} onPress={back} style={s.back}><Text style={s.link}>‹ Zurück</Text></TouchableOpacity>}</View>
     <ScrollView ref={scroll} key={screen} style={s.flex} contentContainerStyle={s.content} keyboardShouldPersistTaps="handled">{body}</ScrollView>
-    {ready&&screen==='reportForm'&&<View style={s.footerBar}><Button primary disabled={locked} title={busy?'Speichert …':'Gutachten speichern & schließen'} onPress={()=>saveReport(isReviewed(report)?'Zur Prüfung':'Entwurf')}/></View>}
+    {ready&&screen==='reportForm'&&<View style={s.footerBar}><Button primary disabled={locked} title={busy?'Speichert …':'Gutachten speichern & schließen'} onPress={()=>saveReport(isReviewed(report)&&issues.length===0?'Zur Prüfung':'Entwurf')}/></View>}
     {ready&&isList&&<View style={s.tabBar}>{[['home','Übersicht','⌂'],['reports','Gutachten','▤'],['vehicles','Fahrzeuge','▱']].map(([key,title,icon])=><TouchableOpacity key={key} accessibilityRole="button" accessibilityState={{selected:screen===key}} style={[s.tab,screen===key&&s.tabActive]} onPress={()=>navigate(key)}><Text style={[s.tabIcon,screen===key&&s.link]}>{icon}</Text><Text style={[s.tabText,screen===key&&s.link]}>{title}</Text></TouchableOpacity>)}</View>}
   </KeyboardAvoidingView></SafeAreaView>;
 }
@@ -245,5 +300,5 @@ const s = StyleSheet.create({
   container:{flex:1,backgroundColor:'#101318'},flex:{flex:1},grow:{flex:1},header:{paddingHorizontal:20,paddingTop:14,paddingBottom:12,borderBottomWidth:1,borderColor:'#293440'},
   brand:{color:'#F4F7FA',fontSize:24,fontWeight:'800',letterSpacing:-.7},brandAccent:{color:'#8BE0CD'},headerTag:{fontSize:10,letterSpacing:1.5,color:'#A4B5C4',fontWeight:'700'},back:{paddingVertical:12,alignSelf:'flex-start'},content:{paddingHorizontal:20,paddingVertical:20,paddingBottom:32},center:{justifyContent:'center'},welcome:{color:'#F4F7FA',fontSize:28,fontWeight:'800',marginBottom:14},sectionTitle:{color:'#F4F7FA',fontSize:18,fontWeight:'700',marginBottom:12},description:{color:'#C7CDD6',fontSize:16,lineHeight:24,marginBottom:20},
   button:{padding:15,minHeight:50,borderRadius:12,alignItems:'center',marginBottom:10,justifyContent:'center'},primary:{backgroundColor:'#8BE0CD'},secondary:{borderWidth:1,borderColor:'#3F5361',backgroundColor:'#1C252E'},disabled:{opacity:0.45},primaryText:{color:'#102B29',fontSize:16,fontWeight:'800',textAlign:'center'},buttonText:{color:'#F4F7FA',fontSize:15,fontWeight:'600',textAlign:'center'},field:{marginBottom:16},label:{color:'#BFCBD6',fontSize:14,fontWeight:'600',marginBottom:7},input:{borderWidth:1,borderColor:'#3B4B5A',borderRadius:10,padding:12,color:'#FFFFFF',fontSize:16,backgroundColor:'#121A22',minHeight:50},multiline:{minHeight:105,textAlignVertical:'top'},
-  panel:{backgroundColor:'#1A222C',padding:16,borderRadius:14,marginBottom:14,borderWidth:1,borderColor:'#293744'},card:{backgroundColor:'#1A222C',padding:16,borderRadius:14,marginBottom:12,borderWidth:1,borderColor:'#293744'},cardTitle:{color:'#F4F7FA',fontSize:17,fontWeight:'700'},cardLine:{color:'#D2DEE6',fontSize:15,marginTop:8},hint:{color:'#AAB9C8',fontSize:13,lineHeight:19,marginVertical:6},rowBetween:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',gap:10},statRow:{flexDirection:'row',gap:10,marginBottom:12},stat:{flex:1,padding:16,backgroundColor:'#1A222C',borderRadius:14,borderWidth:1,borderColor:'#293744'},statValue:{fontSize:32,color:'#8BE0CD',fontWeight:'800',marginBottom:4},link:{color:'#8BE0CD',fontWeight:'700',fontSize:14},pill:{color:'#CEDAE5',fontSize:12,backgroundColor:'#303E4C',paddingHorizontal:9,paddingVertical:5,borderRadius:20,overflow:'hidden'},pillReady:{color:'#A5F5DF',backgroundColor:'#244943'},track:{height:5,borderRadius:5,backgroundColor:'#34404D',overflow:'hidden',marginVertical:9},fill:{height:5,borderRadius:5,backgroundColor:'#8BE0CD'},wrap:{flexDirection:'row',flexWrap:'wrap',gap:8,marginBottom:14},chip:{borderWidth:1,borderColor:'#40515F',borderRadius:10,paddingHorizontal:12,paddingVertical:10},chipActive:{backgroundColor:'#8BE0CD',borderColor:'#8BE0CD'},chipText:{fontSize:13,fontWeight:'600',color:'#D6E1E9'},chipActiveText:{color:'#102B29'},steps:{gap:8,paddingVertical:12,paddingRight:12},step:{minWidth:69,backgroundColor:'#1B2530',paddingHorizontal:9,paddingVertical:9,borderRadius:10,alignItems:'center',borderWidth:1,borderColor:'#34404D'},stepActive:{borderColor:'#8BE0CD',backgroundColor:'#263D3E'},stepNumber:{color:'#D7E2EA',backgroundColor:'#354451',width:25,height:25,borderRadius:13,textAlign:'center',lineHeight:25,fontWeight:'800',overflow:'hidden'},stepDone:{color:'#102B29',backgroundColor:'#8BE0CD'},stepText:{fontSize:12,fontWeight:'600',color:'#BCCAD7',marginTop:5},stepActiveText:{color:'#97EBD7'},fact:{paddingVertical:9,borderBottomWidth:1,borderColor:'#2C3946'},factValue:{color:'#F4F7FA',fontSize:15,lineHeight:21},issue:{color:'#FFD1A1',fontSize:14,lineHeight:22,marginBottom:4},success:{color:'#8BE0CD',fontWeight:'700',marginVertical:12},footerBar:{paddingHorizontal:20,paddingTop:10,borderTopWidth:1,borderColor:'#293744',backgroundColor:'#101318'},tabBar:{flexDirection:'row',borderTopWidth:1,borderColor:'#293744',backgroundColor:'#151D25',paddingVertical:8,paddingHorizontal:10},tab:{flex:1,alignItems:'center',justifyContent:'center',minHeight:53,padding:4,borderRadius:9},tabActive:{backgroundColor:'#20332F'},tabIcon:{fontSize:22,color:'#B8C5D2',fontWeight:'600'},tabText:{fontSize:12,color:'#B8C5D2',marginTop:4,fontWeight:'600'}
+  panel:{backgroundColor:'#1A222C',padding:16,borderRadius:14,marginBottom:14,borderWidth:1,borderColor:'#293744'},card:{backgroundColor:'#1A222C',padding:16,borderRadius:14,marginBottom:12,borderWidth:1,borderColor:'#293744'},cardTitle:{color:'#F4F7FA',fontSize:17,fontWeight:'700'},cardLine:{color:'#D2DEE6',fontSize:15,marginTop:8},hint:{color:'#AAB9C8',fontSize:13,lineHeight:19,marginVertical:6},rowBetween:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',gap:10},statRow:{flexDirection:'row',gap:10,marginBottom:12},stat:{flex:1,padding:16,backgroundColor:'#1A222C',borderRadius:14,borderWidth:1,borderColor:'#293744'},statValue:{fontSize:32,color:'#8BE0CD',fontWeight:'800',marginBottom:4},link:{color:'#8BE0CD',fontWeight:'700',fontSize:14},pill:{color:'#CEDAE5',fontSize:12,backgroundColor:'#303E4C',paddingHorizontal:9,paddingVertical:5,borderRadius:20,overflow:'hidden'},pillReady:{color:'#A5F5DF',backgroundColor:'#244943'},track:{height:5,borderRadius:5,backgroundColor:'#34404D',overflow:'hidden',marginVertical:9},fill:{height:5,borderRadius:5,backgroundColor:'#8BE0CD'},wrap:{flexDirection:'row',flexWrap:'wrap',gap:8,marginBottom:14},chip:{borderWidth:1,borderColor:'#40515F',borderRadius:10,paddingHorizontal:12,paddingVertical:10},chipActive:{backgroundColor:'#8BE0CD',borderColor:'#8BE0CD'},chipText:{fontSize:13,fontWeight:'600',color:'#D6E1E9'},chipActiveText:{color:'#102B29'},steps:{flexDirection:'row',gap:4,paddingVertical:12},step:{flex:1,minWidth:0,backgroundColor:'#1B2530',paddingHorizontal:1,paddingVertical:9,borderRadius:9,alignItems:'center',borderWidth:1,borderColor:'#34404D'},stepActive:{borderColor:'#8BE0CD',backgroundColor:'#263D3E'},stepNumber:{color:'#D7E2EA',backgroundColor:'#354451',width:25,height:25,borderRadius:13,textAlign:'center',lineHeight:25,fontWeight:'800',overflow:'hidden'},stepDone:{color:'#102B29',backgroundColor:'#8BE0CD'},stepText:{fontSize:10,fontWeight:'600',color:'#BCCAD7',marginTop:5,textAlign:'center'},saveStatus:{color:'#8BE0CD',fontSize:12,marginTop:1},dictation:{color:'#AAB9C8',fontSize:11,lineHeight:16,marginTop:5},stepActiveText:{color:'#97EBD7'},fact:{paddingVertical:9,borderBottomWidth:1,borderColor:'#2C3946'},factValue:{color:'#F4F7FA',fontSize:15,lineHeight:21},issue:{color:'#FFD1A1',fontSize:14,lineHeight:22,marginBottom:4},success:{color:'#8BE0CD',fontWeight:'700',marginVertical:12},footerBar:{paddingHorizontal:20,paddingTop:10,borderTopWidth:1,borderColor:'#293744',backgroundColor:'#101318'},tabBar:{flexDirection:'row',borderTopWidth:1,borderColor:'#293744',backgroundColor:'#151D25',paddingVertical:8,paddingHorizontal:10},tab:{flex:1,alignItems:'center',justifyContent:'center',minHeight:53,padding:4,borderRadius:9},tabActive:{backgroundColor:'#20332F'},tabIcon:{fontSize:22,color:'#B8C5D2',fontWeight:'600'},tabText:{fontSize:12,color:'#B8C5D2',marginTop:4,fontWeight:'600'}
 });
