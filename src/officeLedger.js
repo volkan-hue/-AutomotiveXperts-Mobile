@@ -8,7 +8,7 @@ const PROVIDERS=[
 ];
 const FEE_SOURCES=[
  {id:'own',label:'Eigene Honorartabelle'},
- {id:'bvsk',label:'BVSK · Honorarbefragung',url:'https://honorarrechner.bvsk.de/'},
+ {id:'bvsk',label:'BVSK · Honorarbefragung',url:'https://honorarrechner.bvsk.de/',termsUrl:'https://static.bvsk-it.de/honorarbefragung/Nutzungsbedingungen_2024.pdf'},
  {id:'vks',label:'VKS · Honorarumfrage',url:'https://www.vks-24.de/honorartableau-honorarumfrage/'},
 ];
 const freshOffice=()=>({version:1,defaultFeeSource:'own',profile:{name:'',address:'',taxId:'',iban:'',email:''},tables:{},invoices:[],offers:[],documents:[]});
@@ -68,10 +68,14 @@ function totals(items,vat){
 // from documented inputs, never from a damage amount or an estimated trip.
 const EXPENSE_RATES=[
  {key:'photo',label:'Fotokosten',unit:'je Foto'},
+ {key:'secondPhoto',label:'Zweiter Fotosatz',unit:'je tatsächlich ausgegebenem Foto',quantity:'billingSecondPhotoCount',whole:true},
  {key:'travel',label:'Fahrtkosten',unit:'je tatsächlich gefahrenem km',quantity:'billingTravelKm'},
  {key:'writing',label:'Schreibkosten',unit:'je dokumentierter Seite',quantity:'billingWritingPages',whole:true},
  {key:'copies',label:'Kopierkosten',unit:'je dokumentierter Seite',quantity:'billingCopyPages',whole:true},
  {key:'postage',label:'Porto/Telefon',unit:'Pauschale je Gutachten'},
+ {key:'axleAlignment',label:'Achsvermessung',unit:'je dokumentierter Leistung',quantity:'billingAxleAlignment',whole:true},
+ {key:'bodyMeasurement',label:'Karosserievermessung',unit:'je dokumentierter Leistung',quantity:'billingBodyMeasurement',whole:true},
+ {key:'diagnostics',label:'Fehlerspeicherauslese',unit:'je dokumentierter Leistung',quantity:'billingDiagnostics',whole:true},
 ];
 function normalizeExpenseRates(raw={}){
  const rates={};
@@ -101,19 +105,34 @@ function expenseProposal(table,report,vehicle){
   if(!rawQty){if(unit&&money(unit)>0)notes.push(rate.label+': Menge nicht erfasst; nicht berechnet.');continue;}
   if(!/^\d+(?:[,.]\d{1,2})?$/.test(rawQty)||rate.whole&&!/^\d+$/.test(rawQty)||Number(rawQty.replace(',','.'))>100000)throw Error(rate.label+': tatsächliche Menge prüfen.');
   const quantity=Number(rawQty.replace(',','.'));
+  if(rate.key==='secondPhoto'&&quantity>photoCount)throw Error('Zweiter Fotosatz: Stückzahl darf die Anzahl berechneter Originalfotos nicht überschreiten.');
   if(!quantity)continue;
   if(!unit){if(rate.key!=='postage')notes.push(rate.label+': kein Satz hinterlegt; nicht berechnet.');continue;}
   if(!money(unit))continue;
   const item={label:rate.label,quantity:rawQty,unit};lineItem(item.label,item.quantity,item.unit);items.push(item);
  }
  const external=String(report?.billingExternalCost??'').trim();
- if(external&&money(external)>0)items.push({label:'Fremdleistungen (erfasst, netto)',quantity:'1',unit:amount(money(external))});
+ if(external&&money(external)>0){
+  items.push({label:'Fremdleistungen (erfasst, netto)',quantity:'1',unit:amount(money(external))});
+  if(items.some(item=>['Achsvermessung','Karosserievermessung','Fehlerspeicherauslese'].includes(item.label)))notes.push('Fremdleistungen prüfen: Bereits einzeln vorgeschlagene Zusatzleistungen nicht doppelt abrechnen.');
+ }
  return {items,notes,photoCount};
+}
+// The permission reference is an office-provided record, not a license grant
+// from this app. No BVSK data are shipped. Require explicit provenance before use.
+function validateTableAuthorization(source,table){
+ if(source==='bvsk'&&(!String(table?.permissionReference||'').trim()||!String(table?.columnReference||'').trim()))throw Error('BVSK: Schriftliche Software-Nutzungsfreigabe und genaue Tabellenspalte (inkl. Bezeichnung) hinterlegen.');
+ return table;
+}
+function tableAttribution(source,table){
+ const label=FEE_SOURCES.find(x=>x.id===source)?.label;
+ return label+' · '+table.version+(source==='bvsk'?' · '+table.columnReference:'');
 }
 function automaticInvoiceProposal(office,report,vehicle,{source=office.defaultFeeSource||'own',mode=report?.billingMode,override=report?.billingBasis}={}){
  if(!report?.id)throw Error('Bitte ein gespeichertes Gutachten auswählen.');
  const table=office.tables[source],label=FEE_SOURCES.find(x=>x.id===source)?.label;
  if(!label||!table?.rows?.length||!table.version)throw Error('Zuerst eine Honorartabelle mit gültigem Tabellenstand hinterlegen.');
+ validateTableAuthorization(source,table);
  if(mode!=='repair'&&mode!=='total')throw Error('Bitte Reparatur- oder Totalschaden festlegen.');
  const manual=String(override??'').trim();
  if(source==='vks'&&!manual)throw Error('Für VKS bitte die maßgebliche geprüfte Schadenhöhe gemäß Tabelle eintragen.');
@@ -121,7 +140,7 @@ function automaticInvoiceProposal(office,report,vehicle,{source=office.defaultFe
  const fee=suggestFee(table.rows,basis);
  const expenses=expenseProposal(table,report,vehicle);
  return {basis,fee,items:[{label:'Gutachterhonorar',quantity:'1',unit:amount(fee)},...expenses.items],notes:expenses.notes,photoCount:expenses.photoCount,
-  feeSource:label+' · '+table.version+' · '+(mode==='total'?'Totalschaden':'Reparaturschaden')+' · '+euro(basis)+(manual?' · geprüfte manuelle Bemessungsgrundlage':' · aus Gutachten'),expenseSource:label+' · '+table.version};
+  feeSource:tableAttribution(source,table)+' · '+(mode==='total'?'Totalschaden':'Reparaturschaden')+' · '+euro(basis)+(manual?' · geprüfte manuelle Bemessungsgrundlage':' · aus Gutachten'),expenseSource:tableAttribution(source,table)};
 }
 function nextInvoiceNumber(invoices,date){
  const prefix='RE-'+date.getFullYear()+'-';
@@ -196,4 +215,4 @@ function reminderHtml(invoice,reminder){
  return documentHtml(reminder.stage,'<p>'+esc(invoice.recipient)+'<br>'+newline(invoice.address)+'</p><p>Datum: '+esc(reminder.date)+'</p><p>Bezug: Rechnung '+esc(invoice.number)+' vom '+esc(invoice.issueDate)+'. Nach unserem derzeitigen Stand ist ein Betrag von '+esc(euro(reminder.balance))+' offen. Bitte prüfen Sie den Zahlungseingang und überweisen Sie den noch offenen Betrag bis zum '+esc(reminder.deadline)+'.</p>'+(reminder.fee?'<p>Zusätzliche Mahnkosten (vor Verwendung zu prüfen): '+esc(euro(reminder.fee))+'</p>':'')+'<p>IBAN: '+esc(invoice.issuer.iban)+'</p><p>Wenn die Überweisung bereits erfolgt ist, betrachten Sie dieses Schreiben bitte als gegenstandslos.</p>',invoice.issuer);
 }
 const extraHtml=(doc,issuer)=>documentHtml(doc.title,'<p>'+esc(doc.recipient)+'<br>'+newline(doc.address)+'</p><p>'+esc(doc.date)+'</p><p>'+newline(doc.text)+'</p>',issuer);
-module.exports={PROVIDERS,FEE_SOURCES,EXPENSE_RATES,normalizeExpenseRates,billablePhotoCount,expenseProposal,automaticInvoiceProposal,freshOffice,money,euro,amount,feeBasis,parseTable,suggestFee,lineItem,totals,nextInvoiceNumber,createInvoice,paid,outstanding,status,recordPayment,reminderDraft,createOffer,saveDocument,invoiceHtml,reminderHtml,extraHtml};
+module.exports={PROVIDERS,FEE_SOURCES,EXPENSE_RATES,validateTableAuthorization,tableAttribution,normalizeExpenseRates,billablePhotoCount,expenseProposal,automaticInvoiceProposal,freshOffice,money,euro,amount,feeBasis,parseTable,suggestFee,lineItem,totals,nextInvoiceNumber,createInvoice,paid,outstanding,status,recordPayment,reminderDraft,createOffer,saveDocument,invoiceHtml,reminderHtml,extraHtml};

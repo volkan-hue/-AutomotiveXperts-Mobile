@@ -317,10 +317,16 @@ export default function App() {
         <View style={s.statRow}><View style={s.grow}><Button title="Reparaturschaden" primary={report.billingMode==='repair'} disabled={locked} onPress={()=>updateReport({billingMode:'repair',billingBasis:''})}/></View><View style={s.grow}><Button title="Totalschaden" primary={report.billingMode==='total'} disabled={locked} onPress={()=>updateReport({billingMode:'total',billingBasis:''})}/></View></View>
         {rf('billingBasis','Geprüfte abweichende Honorargrundlage (€), optional',{keyboardType:'decimal-pad'})}
         <Text style={s.hint}>Fotokosten ergeben sich aus der tatsächlichen Anzahl der Fotos. Nur tatsächlich angefallene Mengen und vereinbarte Nebenkostensätze verwenden.</Text>
+        {rf('billingSecondPhotoCount','Fotos im tatsächlich ausgegebenen zweiten Fotosatz',{keyboardType:'number-pad'})}
         {rf('billingTravelKm','Tatsächlich gefahrene Kilometer',{keyboardType:'decimal-pad'})}
         {rf('billingWritingPages','Schreibseiten (tatsächlich)',{keyboardType:'number-pad'})}
         {rf('billingCopyPages','Kopien (tatsächlich)',{keyboardType:'number-pad'})}
-        {rf('billingExternalCost','Fremdleistungen netto (€), falls angefallen',{keyboardType:'decimal-pad'})}
+        <Text style={s.label}>Zusatzleistungen (nur tatsächlich erbracht)</Text>
+        {rf('billingAxleAlignment','Achsvermessungen · Anzahl',{keyboardType:'number-pad'})}
+        {rf('billingBodyMeasurement','Karosserievermessungen · Anzahl',{keyboardType:'number-pad'})}
+        {rf('billingDiagnostics','Fehlerspeicherauslesungen · Anzahl',{keyboardType:'number-pad'})}
+        <Text style={s.hint}>Bereits über einen Leistungssatz abgerechnete Kosten nicht zusätzlich als Fremdleistung erfassen.</Text>
+        {rf('billingExternalCost','Weitere Fremdleistungen netto (€), falls angefallen',{keyboardType:'decimal-pad'})}
         <Button title="Honorar / Büro für diesen Vorgang" disabled={locked} onPress={()=>{setOfficeReportId(report.id);saveReport(isReviewed(report)&&issues.length===0?'Zur Prüfung':'Entwurf','office');}}/>
       </Section><Section title="Prüfübersicht">
         <Fact label="Auftraggeber" value={report.claimant}/><Fact label="Gutachtenart" value={report.type}/><Fact label="Fahrzeug" value={linkedVehicle?vehicleName(linkedVehicle):''}/>

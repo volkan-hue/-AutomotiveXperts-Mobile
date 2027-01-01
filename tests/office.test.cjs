@@ -88,3 +88,26 @@ test('total loss automatic calculation uses WBW and no repair or residual-value 
  const p=o.automaticInvoiceProposal(db,{id:'R',billingMode:'total',repairCost:'999',replacementValue:'7.500',residualValue:'3000'});
  assert.equal(p.basis,750000);assert.equal(p.fee,80000);assert.equal(p.items.length,1);
 });
+
+test('second photo set and individual additional services use only configured net rates and documented quantities',()=>{
+ const table={expenseRates:{photo:'1,25',secondPhoto:'0,30',axleAlignment:'90',bodyMeasurement:'120',diagnostics:'34'},photoScope:'all'};
+ const r={photos:[{id:'p1'},{id:'p2'}],billingSecondPhotoCount:'2',billingAxleAlignment:'1',billingBodyMeasurement:'0',billingDiagnostics:'1',billingExternalCost:'12'};
+ const p=o.expenseProposal(table,r,{photos:[{id:'p1'},{id:'p3'}]});
+ assert.equal(p.photoCount,3);
+ assert.deepEqual(p.items.map(i=>[i.label,i.quantity,i.unit]),[['Fotokosten','3','1,25'],['Zweiter Fotosatz','2','0,30'],['Achsvermessung','1','90,00'],['Fehlerspeicherauslese','1','34,00'],['Fremdleistungen (erfasst, netto)','1','12,00']]);
+ assert.ok(p.notes.some(n=>n.includes('nicht doppelt')));
+ assert.throws(()=>o.expenseProposal(table,{...r,billingSecondPhotoCount:'4'},null),/Zweiter Fotosatz/);
+ assert.throws(()=>o.expenseProposal(table,{...r,billingDiagnostics:'1,5'},null),/Menge prüfen/);
+ const blank=o.expenseProposal(table,{photos:[{id:'p1'}]});
+ assert.equal(blank.items.length,1);assert.ok(blank.notes.some(n=>n.includes('Zweiter Fotosatz')));
+});
+test('BVSK requires explicit office-recorded software authorization and source column; no survey values included',()=>{
+ const r={id:'R',billingMode:'repair',repairCost:'700'};
+ const synthetic={version:'Synthetische Testtabelle, keine BVSK-Daten',rows:o.parseTable('1000;123'),expenseRates:{}};
+ const db={...office(),defaultFeeSource:'bvsk',tables:{bvsk:synthetic}};
+ assert.throws(()=>o.automaticInvoiceProposal(db,r),/Software-Nutzungsfreigabe/);
+ db.tables.bvsk={...synthetic,permissionReference:'Nur synthetischer Testnachweis',columnReference:'Synthetische Testspalte'};
+ const p=o.automaticInvoiceProposal(db,r);
+ assert.equal(p.fee,12300);assert.match(p.feeSource,/Synthetische Testspalte/);
+ assert.doesNotMatch(p.feeSource,/Nur synthetischer Testnachweis/);
+});
