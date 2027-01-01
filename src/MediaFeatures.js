@@ -6,8 +6,9 @@ import {ImageManipulator, SaveFormat} from 'expo-image-manipulator';
 // The native OCR module is not present in Expo Go; keep manual entry functional there.
 let ocr;
 try { ocr = require('expo-text-extractor'); } catch { ocr = null; }
-import {parseVehicleDocumentDetailed,mergeRecognition,HOLDER_KEYS,needsHolderFallback,holderOnly} from './vehicleDocument';
+import {parseVehicleDocumentDetailed,mergeRecognition,HOLDER_KEYS,needsHolderFallback,needsHolderField,holderOnly} from './vehicleDocument';
 import {GROUPS,FIELD_BY_KEY,fieldLabel,CORE_KEYS} from './vehicleFields';
+import {mergeScanReview,editScanField,unlockScanField} from './scanReview';
 let spatialOcr;
 try { spatialOcr=require('expo-modules-core').requireOptionalNativeModule('AxDocumentOcr'); } catch { spatialOcr=null; }
 import {PHOTO_GROUPS,PHOTO_CATEGORIES,getCategory,categoryLabel,photoMetadata,categorizePhoto,countCategory} from './photoCategories';
@@ -119,28 +120,24 @@ export function VehicleScan({onApply,disabled,onActivity}) {
       if(scope==='holder')setReview(previous=>previous||{suggestions:{},conflicts:{}});
       return;
     }
-    setReview(previous=>mergeRecognition(previous?[previous,result]:[result]));
+    setReview(previous=>mergeScanReview(previous,result));
   });
   const selected=review?Object.fromEntries(Object.entries(review.suggestions).filter(([,v])=>String(v||'').trim())):{};
   const missing=CORE_KEYS.filter(k=>!selected[k]);
-  const resolve=(key,value)=>setReview(previous=>{
-    if(!previous)return previous;
-    const conflicts={...previous.conflicts};delete conflicts[key];
-    return {suggestions:{...previous.suggestions,[key]:value},conflicts};
-  });
+  const resolve=(key,value)=>setReview(previous=>editScanField(previous,key,value));
   return <View style={s.section}>
     <Text style={s.title}>Fahrzeugschein scannen</Text>
     <Text style={s.hint}>Schein vollständig auffalten, gut ausleuchten und gerade fotografieren. Bei kleinen Schriften Halterbereich und technische Hälfte einzeln scannen. Die Vorschläge werden bis zur Übernahme gesammelt. Sicherheitsabdeckung geschlossen lassen.</Text>
     <Action title={review?'Weiteren Bereich fotografieren':'Fahrzeugschein fotografieren'} primary onPress={()=>scan('camera')} disabled={disabled||working}/>
     <Action title={review?'Weiteres Bild aus Galerie':'Fahrzeugschein aus Galerie'} onPress={()=>scan('gallery')} disabled={disabled||working}/>
-    {(!review||needsHolderFallback(review))&&<>
+    <>
       <Text style={s.hint}>Name oder Anschrift fehlt? Fotografiere C.1.1–C.1.3 als Nahaufnahme, inklusive Feldcodes und vollständiger Anschrift. Nur die Halterdaten werden ergänzt.</Text>
       <Action title="Halterbereich fotografieren" onPress={()=>scan('camera','holder')} disabled={disabled||working}/>
       <Action title="Halterbereich aus Galerie" onPress={()=>scan('gallery','holder')} disabled={disabled||working}/>
-    </>}
+    </>
     {working&&<ActivityIndicator color="#fff" accessibilityLabel="Fahrzeugschein wird verarbeitet"/>}
     {review&&<View style={s.preview}><Text style={s.title}>Erkannte Daten prüfen ({Object.keys(selected).length})</Text>
-      <Text style={s.hint}>Vergleiche jeden Vorschlag mit dem Original. Du kannst Werte korrigieren oder leeren. Leere und nicht erkannte Felder werden nicht überschrieben.</Text>
+      <Text style={s.hint}>Vergleiche jeden Vorschlag mit dem Original. Du kannst Werte korrigieren oder leeren. Manuell bearbeitete Werte bleiben bei weiteren Scans erhalten. Leere und nicht erkannte Felder werden nicht überschrieben.</Text>
       {Object.keys(review.conflicts).length>0&&<Text style={s.limit}>Mehrdeutige Werte: Bitte den richtigen Wert auswählen oder später manuell eintragen.</Text>}
       {GROUPS.map(group=>{
         const fields=group.fields.filter(f=>HOLDER_KEYS.includes(f.key)||Object.prototype.hasOwnProperty.call(review.suggestions,f.key)||Object.prototype.hasOwnProperty.call(review.conflicts,f.key));
@@ -153,9 +150,11 @@ export function VehicleScan({onApply,disabled,onActivity}) {
               placeholder={review.conflicts[f.key]?'Korrekten Wert eingeben':HOLDER_KEYS.includes(f.key)?'Nicht erkannt – ergänzen oder erneut scannen':'Nicht übernehmen'} placeholderTextColor="#A2ACB8"
               autoCapitalize={['vin','plate','tsn','tsnFull'].includes(f.key)?'characters':'sentences'} multiline={!!f.multiline}
               style={s.scanInput} onChangeText={value=>resolve(f.key,value)}/>
+            {Object.prototype.hasOwnProperty.call(review.edits||{},f.key)&&<Action title="Manuelle Korrektur lösen – erneut scannen" disabled={disabled||working} onPress={()=>setReview(previous=>unlockScanField(previous,f.key))}/>}
           </View>)}
         </View>;
       })}
+      {selected.holderAddress&&needsHolderField({suggestions:selected},'holderAddress')&&<Text style={s.limit}>Anschrift: PLZ und Ort nicht sicher erkannt. Bitte mit dem Original vergleichen oder den Halterbereich erneut scannen.</Text>}
       {!!missing.length&&<Text style={s.hint}>Noch nicht erkannt: {missing.map(k=>FIELD_BY_KEY[k].label).join(', ')}. Vornamen können bei Firmen fehlen. Weitere Felder findest du im Fahrzeugformular.</Text>}
       <Action title="Geprüfte Daten übernehmen" primary disabled={disabled||working||!Object.keys(selected).length} onPress={()=>{onApply(selected);setReview(null);}}/>
       <Action title="Vorschläge verwerfen" disabled={disabled||working} onPress={()=>setReview(null)}/>
@@ -267,3 +266,4 @@ const s=StyleSheet.create({
   modalHeader:{paddingHorizontal:24,paddingTop:20,paddingBottom:4},
   modalContent:{paddingHorizontal:24,paddingBottom:24},
   section:{padding:16,borderRadius:14,backgroundColor:'#171D25',marginBottom:20},title:{color:'#fff',fontSize:18,fontWeight:'700',marginBottom:12},hint:{color:'#BFC9D6',fontSize:13,lineHeight:19,marginBottom:12},action:{borderWidth:1,borderColor:'#485466',paddingVertical:14,paddingHorizontal:12,borderRadius:10,marginBottom:10,alignItems:'center'},actionText:{color:'#fff',fontSize:15,fontWeight:'600',textAlign:'center'},primary:{backgroundColor:'#8BE0CD',borderColor:'#8BE0CD'},primaryText:{color:'#102B29',fontSize:15,fontWeight:'700',textAlign:'center'},disabled:{opacity:.5},preview:{marginTop:8,borderTopWidth:1,borderColor:'#485466',paddingTop:14},info:{paddingVertical:6},gallery:{flexDirection:'row',flexWrap:'wrap',gap:10,marginBottom:12},thumbnail:{width:'47%',backgroundColor:'#101318',borderRadius:9,overflow:'hidden'},image:{width:'100%',height:112},remove:{color:'#FFB6A8',fontSize:13,padding:8,textAlign:'center'},fullImage:{width:'100%',height:300,backgroundColor:'#101318',borderRadius:10,marginBottom:12}});
+

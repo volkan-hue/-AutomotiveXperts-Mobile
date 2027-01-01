@@ -207,6 +207,20 @@ function spatialCandidates(observations,map){
       }else rows.push({...b});
     }
     let v=a.rest,first=a;
+    if(v){
+      // Vision sometimes puts the printed code and the beginning of a
+      // holder value into one box but leaves a surname/company suffix or
+      // house number in the next box. Join only tightly adjacent fragments
+      // on that row, inside the column boundaries, before validation.
+      let edge=a.x+a.width;
+      for(const row of rows.filter(b=>sameRow(a,b)&&b.x>=edge-.005).sort((b,c)=>b.x-c.x)){
+        const gap=row.x-edge;
+        if(gap<-.005||gap>Math.min(.025,Math.max(.009,a.height*.9))||row.x+row.width>rightEdge+.004)break;
+        const joined=v+' '+row.text;
+        if(!Object.keys(valuesFor(a.field,joined)).length)break;
+        v=joined;edge=row.x+row.width;
+      }
+    }
     if(!v){
       let candidates=rows.filter(b=>plausible(b)&&sameRow(a,b)&&b.x>=a.x+a.width-.012)
         .sort((b,c)=>b.x-c.x||Math.abs(cy(a)-cy(b))-Math.abs(cy(a)-cy(c)));
@@ -298,4 +312,5 @@ function needsHolderFallback(result){return HOLDER_KEYS.some(k=>needsHolderField
 function holderOnly(result,missingFrom){
   return Object.fromEntries(['suggestions','conflicts'].map(section=>[section,Object.fromEntries(Object.entries(result[section]||{}).filter(([k])=>HOLDER_KEYS.includes(k)&&(!missingFrom||needsHolderField(missingFrom,k))))]));
 }
-module.exports={parseVehicleDocument,parseVehicleDocumentDetailed,mergeRecognition,validateKba,validators,HOLDER_KEYS,needsHolderFallback,holderOnly};
+module.exports={parseVehicleDocument,parseVehicleDocumentDetailed,mergeRecognition,validateKba,validators,HOLDER_KEYS,needsHolderField,needsHolderFallback,holderOnly};
+

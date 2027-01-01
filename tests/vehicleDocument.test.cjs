@@ -133,3 +133,21 @@ test('fallback supplements missing or incomplete holder fields, not complete pri
  assert.deepEqual(holderOnly(fallback,primary),{suggestions:{holderAddress:'Testweg 4\n27404 Testort'},conflicts:{}});
  assert.equal(needsHolderFallback(mergeRecognition([primary,holderOnly(fallback,primary)])),false);
 });
+
+test('inline holder code and value can be completed by an adjacent name suffix or house number',()=>{
+ const b=(text,x,y,width=.09,height=.02)=>({text,x,y,width,height});
+ const found=parseVehicleDocument([
+ b('C.1.1 Beispiel',.05,.10,.27), b('GmbH',.329,.10,.09), b('D.1: TEST',.57,.10,.19),
+ b('C.1.2 Anna',.05,.20,.25), b('Maria',.309,.20,.10),
+ b('C.1.3 Testweg',.05,.30,.27), b('13b',.329,.30,.06), b('27404 Testort',.20,.34,.23), b('C.4c',.05,.40,.05)
+ ]);
+ assert.equal(found.holderName,'Beispiel GmbH');
+ assert.equal(found.holderFirstNames,'Anna Maria');
+ assert.equal(found.holderAddress,'Testweg 13b\n27404 Testort');
+ assert.equal(found.make,'TEST');
+});
+test('inline holder fragments never extend across the next field label',()=>{
+ const b=(text,x,y,width=.09,height=.02)=>({text,x,y,width,height});
+ const found=parseVehicleDocument([b('C.1.1 Muster',.05,.10,.25),b('D.1',.31,.10,.04),b('TEST',.36,.10,.13)]);
+ assert.equal(found.holderName,'Muster');assert.equal(found.make,'TEST');
+});
