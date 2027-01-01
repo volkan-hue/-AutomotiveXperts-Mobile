@@ -4,7 +4,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
 import {formatGermanDate,parseGermanDate} from './reportDates';
-import {PROVIDERS,FEE_SOURCES,EXPENSE_RATES,validateTableAuthorization,tableAttribution,normalizeExpenseRates,expenseProposal,automaticInvoiceProposal,billablePhotoCount,freshOffice,money,euro,amount,feeBasis,parseTable,suggestFee,lineItem,totals,createInvoice,paid,outstanding,status,recordPayment,reminderDraft,createOffer,saveDocument,invoiceHtml,reminderHtml,extraHtml} from './officeLedger';
+import {INVOICE_FILTERS,filterInvoices,saveInvoiceDraft,removeInvoiceDraft,finalizeInvoiceDraft,PROVIDERS,FEE_SOURCES,EXPENSE_RATES,validateTableAuthorization,tableAttribution,normalizeExpenseRates,expenseProposal,automaticInvoiceProposal,billablePhotoCount,freshOffice,money,euro,amount,feeBasis,parseTable,suggestFee,lineItem,totals,paid,outstanding,status,recordPayment,reminderDraft,createOffer,saveDocument,invoiceHtml,reminderHtml,extraHtml} from './officeLedger';
 
 const KEY='automotivexperts.local.office.v1';
 const today=()=>formatGermanDate(new Date());
@@ -40,7 +40,7 @@ export default function Office({reports,vehicles,initialReportId,onApplyOffer,on
  const [ledger,setLedger]=useState(null), [error,setError]=useState(''), [busy,setBusy]=useState(false);
  const ref=useRef(null),lock=useRef(false);
  const [tab,setTab]=useState(initialReportId?'fee':'overview');
- const [invoicePending,setInvoicePending]=useState(false);
+ const [invoicePending,setInvoicePending]=useState(false),[draftId,setDraftId]=useState(''),[invoiceQuery,setInvoiceQuery]=useState(''),[invoiceFilter,setInvoiceFilter]=useState('Alle');
  const [profile,setProfile]=useState(freshOffice().profile);
  const [source,setSource]=useState('own'),[tableText,setTableText]=useState(''),[tableVersion,setTableVersion]=useState('');
  const [permissionReference,setPermissionReference]=useState(''),[columnReference,setColumnReference]=useState('');
@@ -54,7 +54,8 @@ export default function Office({reports,vehicles,initialReportId,onApplyOffer,on
  const load=async()=>{setError('');try{
    const raw=await AsyncStorage.getItem(KEY);const next=raw?JSON.parse(raw):freshOffice();
    if(next?.version!==1||!next.profile||!next.tables||!Array.isArray(next.invoices)||!Array.isArray(next.offers)||!Array.isArray(next.documents))throw Error('Datenformat');
-   ref.current=next;setLedger(next);setProfile({...freshOffice().profile,...next.profile});const def=next.defaultFeeSource||'own';setSource(def);setTableText(next.tables[def]?.text||'');setTableVersion(next.tables[def]?.version||'');setPermissionReference(next.tables[def]?.permissionReference||'');setColumnReference(next.tables[def]?.columnReference||'');setExpenseRates(next.tables[def]?.expenseRates||{});setPhotoScope(next.tables[def]?.photoScope||'report');
+   if(next.invoiceDrafts!==undefined&&!Array.isArray(next.invoiceDrafts))throw Error('Entwurfsformat');
+   next.invoiceDrafts=next.invoiceDrafts||[];ref.current=next;setLedger(next);setProfile({...freshOffice().profile,...next.profile});const def=next.defaultFeeSource||'own';setSource(def);setTableText(next.tables[def]?.text||'');setTableVersion(next.tables[def]?.version||'');setPermissionReference(next.tables[def]?.permissionReference||'');setColumnReference(next.tables[def]?.columnReference||'');setExpenseRates(next.tables[def]?.expenseRates||{});setPhotoScope(next.tables[def]?.photoScope||'report');
  }catch{setError('Bürodaten konnten nicht geladen werden. Es werden keine bestehenden Daten überschrieben.');}};
  useEffect(()=>{load();},[]);
  async function save(change){
@@ -73,27 +74,41 @@ export default function Office({reports,vehicles,initialReportId,onApplyOffer,on
  function deriveBasis(){attempt(()=>{if(!picked)throw Error('Gutachten auswählen.');if(source==='vks')throw Error('Für VKS bitte die maßgebliche Schadenhöhe gemäß deiner Tabelle manuell eintragen. Das Gutachten enthält keine verifizierten Brutto-Reparaturkosten.');setBasis(amount(feeBasis(picked,mode)));setBaseFee('');setFeeSource('');});}
  function calculate(){attempt(()=>{const proposal=automaticInvoiceProposal(ledger,picked,reportVehicle(picked),{source,mode,override:basis});setBasis(amount(proposal.basis));setBaseFee(amount(proposal.fee));setFeeSource(proposal.feeSource);});}
  function invoiceFor(r,proposal){return {...invoiceForm(),reportId:r?.id||'',caseNumber:r?.title||'',recipient:r?.claimant||'',address:r?.claimantAddress||'',serviceDate:parseGermanDate(r?.inspectionDate)?r.inspectionDate:today(),items:proposal?.items||[emptyLine('Gutachterhonorar')],feeSource:proposal?.feeSource||'',expenseSource:proposal?.expenseSource||''};}
- function prepareInvoice(r,proposal,notes=[]){setForm(invoiceFor(r,proposal));setExpenseNotes(proposal?.notes||notes);setSelected('');setInvoicePending(true);setTab('invoice');}
+ function prepareInvoice(r,proposal,notes=[],keepDraft=false){if(!keepDraft)setDraftId('');setForm(invoiceFor(r,proposal));setExpenseNotes(proposal?.notes||notes);setSelected('');setInvoicePending(true);setTab('invoice');}
  function useReport(id){
    if(id===form.reportId)return;
    const r=reports.find(x=>x.id===id);
-   const build=()=>{if(!r){prepareInvoice(null);return;}try{prepareInvoice(r,automaticInvoiceProposal(ledger,r,reportVehicle(r)));}catch(e){prepareInvoice(r,null,['Automatischer Vorschlag noch nicht möglich: '+String(e.message||e)]);}};
-   if(form.items.some(x=>x.unit.trim())||form.recipient.trim())Alert.alert('Rechnung neu vorbereiten?','Empfänger und Positionen werden für das neue Gutachten neu vorgeschlagen. Nicht gespeicherte Änderungen gehen verloren.',[{text:'Abbrechen',style:'cancel'},{text:'Übernehmen',onPress:build}]);else build();
+   const build=()=>{if(!r){prepareInvoice(null,null,[],true);return;}try{prepareInvoice(r,automaticInvoiceProposal(ledger,r,reportVehicle(r)),[],true);}catch(e){prepareInvoice(r,null,['Automatischer Vorschlag noch nicht möglich: '+String(e.message||e)],true);}};
+   if(draftId||JSON.stringify(form)!==JSON.stringify(invoiceForm()))Alert.alert('Rechnung neu vorbereiten?','Empfänger und Positionen werden für das neue Gutachten neu vorgeschlagen. Nicht gespeicherte Änderungen gehen verloren.',[{text:'Abbrechen',style:'cancel'},{text:'Übernehmen',onPress:build}]);else build();
+ }
+ function replaceWorkingCopy(action){
+   if(invoicePending)Alert.alert('Anderen Entwurf öffnen?','Nicht gespeicherte Änderungen gehen verloren. Bereits gespeicherte Entwürfe bleiben erhalten.',[{text:'Abbrechen',style:'cancel'},{text:'Fortfahren',onPress:action}]);else action();
  }
  function newInvoice(fromFee=false){
-   if(!fromFee){prepareInvoice(null);return;}
+   if(!fromFee){replaceWorkingCopy(()=>prepareInvoice(null));return;}
    const r=picked;if(!r)throw Error('Gutachten auswählen.');
    const table=ledger.tables[source];if(table)validateTableAuthorization(source,table);const expenses=expenseProposal(table,r,reportVehicle(r));
-   prepareInvoice(r,{items:[emptyLine('Gutachterhonorar',baseFee),...expenses.items],feeSource:feeSource||'Manueller Honorarvorschlag',expenseSource:table?tableAttribution(source,table):'',notes:expenses.notes});
+   replaceWorkingCopy(()=>prepareInvoice(r,{items:[emptyLine('Gutachterhonorar',baseFee),...expenses.items],feeSource:feeSource||'Manueller Honorarvorschlag',expenseSource:table?tableAttribution(source,table):'',notes:expenses.notes}));
  }
- function autoInvoice(){attempt(()=>{const p=automaticInvoiceProposal(ledger,picked,reportVehicle(picked),{source,mode,override:basis});const apply=()=>prepareInvoice(picked,p);if(invoicePending&&form.items.some(x=>x.unit.trim()))Alert.alert('Rechnungsentwurf neu aufbauen?','Nicht gespeicherte Positionen werden durch den neuen Tabellen-Vorschlag ersetzt.',[{text:'Abbrechen',style:'cancel'},{text:'Neu aufbauen',onPress:apply}]);else apply();});}
+ function autoInvoice(){attempt(()=>{const p=automaticInvoiceProposal(ledger,picked,reportVehicle(picked),{source,mode,override:basis});replaceWorkingCopy(()=>prepareInvoice(picked,p));});}
  function holderAddress(){const r=reports.find(x=>x.id===form.reportId),v=vehicles.find(x=>x.id===r?.vehicleId);if(!v?.holderAddress)return;Alert.alert('Halteranschrift übernehmen?','Nur übernehmen, wenn der Fahrzeughalter tatsächlich der Rechnungsempfänger ist. Der Name wird nicht automatisch geändert.',[{text:'Abbrechen',style:'cancel'},{text:'Übernehmen',onPress:()=>change(setForm,'address',v.holderAddress)}]);}
- async function saveInvoice(){let created;const next=await save(old=>{created=createInvoice(old,form);return {...old,invoices:[created,...old.invoices]};});if(next){setInvoicePending(false);setSelected(created.id);setPayment({amount:'',date:today(),note:''});setTab('invoices');}}
+ async function saveWorkingDraft(){
+   const next=await save(old=>saveInvoiceDraft(old,form,expenseNotes,draftId));
+   if(next){setDraftId(next.invoiceDrafts[0].id);Alert.alert('Entwurf gespeichert','Du kannst die Rechnung später weiterbearbeiten. Noch keine Rechnungsnummer vergeben.');}
+ }
+ function resumeDraft(draft){
+   if(invoicePending&&draftId===draft.id){setTab('invoice');return;}
+   replaceWorkingCopy(()=>{setDraftId(draft.id);setForm({...draft.form,items:draft.form.items.map(row=>({...row}))});setExpenseNotes(draft.notes||[]);setSelected('');setInvoicePending(true);setTab('invoice');});
+ }
+ function deleteDraft(draft){
+   Alert.alert('Entwurf löschen?','Der gespeicherte Rechnungsentwurf wird entfernt. Gespeicherte Testrechnungen bleiben unverändert.',[{text:'Abbrechen',style:'cancel'},{text:'Entwurf löschen',style:'destructive',onPress:async()=>{if(await save(old=>removeInvoiceDraft(old,draft.id))&&draftId===draft.id){setDraftId('');setInvoicePending(false);setForm(invoiceForm());setExpenseNotes([]);}}}]);
+ }
+ async function saveInvoice(){let created;const next=await save(old=>{const result=finalizeInvoiceDraft(old,form,draftId);created=result.invoice;return result.office;});if(next){setInvoicePending(false);setDraftId('');setSelected(created.id);setInvoiceFilter('Alle');setInvoiceQuery('');setPayment({amount:'',date:today(),note:''});setTab('invoices');}}
  function issue(){if(form.reportId&&ledger.invoices.some(x=>x.reportId===form.reportId)){Alert.alert('Weitere Rechnung zu diesem Gutachten?','Zu diesem Vorgang gibt es bereits eine Testrechnung. Bitte prüfe, ob eine zusätzliche Abrechnung beabsichtigt ist.',[{text:'Abbrechen',style:'cancel'},{text:'Weitere Testrechnung speichern',onPress:saveInvoice}]);}else saveInvoice();}
  async function addPayment(){const next=await save(old=>({...old,invoices:old.invoices.map(x=>x.id===selected?recordPayment(x,payment):x)}));if(next)setPayment({amount:'',date:today(),note:''});}
  async function addReminder(){let saved;const next=await save(old=>({...old,invoices:old.invoices.map(x=>{if(x.id!==selected)return x;saved=reminderDraft(x,today(),reminder.stage,reminder.deadline,reminder.fee);return {...x,reminders:[...x.reminders,saved]};})}));if(next)Alert.alert('Entwurf gespeichert','Die Mahnung wurde nicht versendet.');}
  if(!ledger)return <View>{error?<><Hint>{error}</Hint><Btn title="Erneut laden" onPress={load}/></>:<ActivityIndicator color="#8BE0CD"/>}</View>;
- const all=ledger.invoices, open=all.reduce((a,x)=>a+outstanding(x),0), paidTotal=all.reduce((a,x)=>a+paid(x),0), overdue=all.filter(x=>status(x)==='Überfällig');
+ const all=ledger.invoices, visibleInvoices=filterInvoices(all,invoiceQuery,invoiceFilter), open=all.reduce((a,x)=>a+outstanding(x),0), paidTotal=all.reduce((a,x)=>a+paid(x),0), overdue=all.filter(x=>status(x)==='Überfällig');
  let estimate=null;try{estimate=totals(form.items.map(r=>lineItem(r.label,r.quantity,r.unit)),Number(form.vat));}catch{}
  let preview=null,previewProblem='';
  if(tab==='fee'&&picked&&mode&&ledger.tables[source]){
@@ -104,15 +119,16 @@ export default function Office({reports,vehicles,initialReportId,onApplyOffer,on
  const chooseTemplate=title=>setDoc(old=>({...old,title,text:textTemplates[title]}));
  return <View>
   <Text style={s.heading}>Büro</Text>
-  <Hint>Lokale Beta · Nur fiktive Testdaten. Kein Versand, keine Live-Schnittstellen und keine produktionsreife Buchhaltung. Speichere Eingaben vor dem Verlassen des Büros.</Hint>
+  <Hint>Lokale Beta · Nur fiktive Testdaten. Kein Versand, keine Live-Schnittstellen und keine produktionsreife Buchhaltung. Speichere Rechnungsentwürfe vor dem Verlassen des Büros.</Hint>
   <Choice disabled={busy} choices={[{id:'overview',label:'Übersicht'},{id:'fee',label:'Honorar'},{id:'invoices',label:'Rechnungen'},{id:'offers',label:'Restwert & Bewertung'},{id:'docs',label:'Zusatzdokumente'},{id:'settings',label:'Einstellungen'}]} value={tab==='invoice'?'invoices':tab} onChange={t=>{setSelected('');setTab(t);}}/>
   {busy&&<ActivityIndicator color="#8BE0CD"/>}
   {tab==='overview'&&<>
     <Panel title="Offene Posten"><View style={s.wrap}><Summary label="Offene Beträge" value={euro(open)}/><Summary label="Zahlungseingänge" value={euro(paidTotal)}/><Summary label="Überfällige Rechnungen" value={String(overdue.length)}/></View></Panel>
     <Btn primary title="+ Individuelle Testrechnung" disabled={busy} onPress={()=>newInvoice()}/>
     <Btn title="Honorar aus Gutachten berechnen" disabled={busy} onPress={()=>setTab('fee')}/>
-    <Btn title="Zahlungen und Mahnungen" disabled={busy} onPress={()=>setTab('invoices')}/>
-    {overdue.map(x=><Btn key={x.id} title={x.number+' · '+euro(outstanding(x))+' überfällig'} disabled={busy} onPress={()=>{setSelected(x.id);setTab('invoices');}}/>)}
+    <Btn title="Zahlungen und Mahnungen" disabled={busy} onPress={()=>{setInvoiceFilter('Unbezahlt');setInvoiceQuery('');setTab('invoices');}}/>
+    {!!ledger.invoiceDrafts.length&&<Btn title={ledger.invoiceDrafts.length+' gespeicherte Rechnungsentwürfe'} disabled={busy} onPress={()=>setTab('invoices')}/>}
+    {overdue.map(x=><Btn key={x.id} title={x.number+' · '+euro(outstanding(x))+' überfällig'} disabled={busy} onPress={()=>{setSelected(x.id);setInvoiceFilter('Überfällig');setInvoiceQuery('');setTab('invoices');}}/>)}
   </>}
   {tab==='settings'&&<>
     {invoicePending&&<Btn title="Rechnungsentwurf weiterbearbeiten" disabled={busy} onPress={()=>setTab('invoice')}/>}
@@ -186,12 +202,13 @@ export default function Office({reports,vehicles,initialReportId,onApplyOffer,on
      <Field label="Einzelpreis netto (€)" value={row.unit} numeric disabled={busy} onChangeText={v=>{updateLine(i,'unit',v);if(i===0)change(setForm,'feeSource','');else change(setForm,'expenseSource','');}}/>
      <Btn title="Position entfernen" disabled={form.items.length===1||busy} onPress={()=>setForm(old=>({...old,feeSource:i===0?'':old.feeSource,expenseSource:i===0?old.expenseSource:'',items:old.items.filter((_,j)=>i!==j)}))}/>
     </View>)}
-    <Choice choices={['Fotokosten','Zweiter Fotosatz','Fahrtkosten','Schreibkosten','Kopierkosten','Porto/Telefon','Achsvermessung','Karosserievermessung','Fehlerspeicherauslese','Fremdleistung','Sonstige Leistung'].filter(label=>!form.items.some(row=>row.label===label)).map(id=>({id,label:'+ '+id}))} value="" disabled={busy} onChange={label=>setForm(old=>({...old,items:[...old.items,emptyLine(label,'',label==='Fotokosten'&&reports.find(r=>r.id===form.reportId)?.photos?.length?String(reports.find(r=>r.id===form.reportId).photos.length):'1')]}))}/>
+    <Choice choices={['Fotokosten','Zweiter Fotosatz','Fahrtkosten','Schreibkosten','Kopierkosten','Porto/Telefon','Achsvermessung','Karosserievermessung','Fehlerspeicherauslese','Fremdleistung','Sonstige Leistung'].filter(label=>!form.items.some(row=>row.label===label)).map(id=>({id,label:'+ '+id}))} value="" disabled={busy} onChange={label=>setForm(old=>({...old,expenseSource:'',items:[...old.items,emptyLine(label,'',label==='Fotokosten'?(String(billablePhotoCount(reports.find(r=>r.id===form.reportId),null,'report')||'')):'1')]}))}/>
     <Text style={s.label}>Umsatzsteuer (einheitlicher Satz)</Text>
     <Choice choices={['19','7','0'].map(id=>({id,label:id+' %'}))} value={form.vat} disabled={busy} onChange={v=>change(setForm,'vat',v)}/>
     <Field label="Steuerlicher Hinweis (bei 0 % erforderlich)" disabled={busy} value={form.taxNote} onChangeText={v=>change(setForm,'taxNote',v)}/>
     {estimate&&<><Summary label="Netto" value={euro(estimate.net)}/><Summary label="Umsatzsteuer" value={euro(estimate.tax)}/><Summary label="Brutto" value={euro(estimate.gross)}/></>}
     <Hint>Die Nummer wird erst bei Speicherung vergeben. Unveränderlicher lokaler Testbeleg; keine rechtskonforme E-Rechnung und keine geräteübergreifende Nummerierung.</Hint>
+    <Btn title={draftId?'Entwurf aktualisieren':'Als Entwurf speichern'} disabled={busy} onPress={saveWorkingDraft}/>
     <Btn primary title="Testrechnung speichern" disabled={!estimate||busy} onPress={issue}/>
     <Btn title="Bürodaten prüfen" disabled={busy} onPress={()=>setTab('settings')}/>
    </Panel>
@@ -199,8 +216,15 @@ export default function Office({reports,vehicles,initialReportId,onApplyOffer,on
   {tab==='invoices'&&<>
     {invoicePending&&<Btn title="Rechnungsentwurf weiterbearbeiten" disabled={busy} onPress={()=>setTab('invoice')}/>}
     <Btn primary title="+ Individuelle Testrechnung" disabled={busy} onPress={()=>newInvoice()}/>
-    {!all.length&&<Hint>Noch keine Testrechnungen vorhanden.</Hint>}
-    {all.map(x=><TouchableOpacity key={x.id} accessibilityRole="button" disabled={busy} style={[s.panel,activeInvoice?.id===x.id&&s.selected]} onPress={()=>{setSelected(x.id);setPayment({amount:'',date:today(),note:''});}}><Text style={s.subtitle}>{x.number} · {status(x)}</Text><Hint>{x.recipient} · {x.caseNumber||'Individuell'}</Hint><Text style={s.value}>{euro(outstanding(x))} offen</Text></TouchableOpacity>)}
+    {!!ledger.invoiceDrafts.length&&<Panel title="Gespeicherte Entwürfe">
+      <Hint>Ohne Rechnungsnummer · noch keine Buchung. Gespeicherte Preise und Mengen vor der Testabrechnung erneut prüfen, wenn sich Gutachten oder Tabelle geändert haben.</Hint>
+      {ledger.invoiceDrafts.map(d=><View key={d.id} style={s.line}><Text style={s.subtitle}>{d.form.recipient||'Rechnungsentwurf'}</Text><Hint>{d.form.caseNumber||'Individuell'} · {new Date(d.updatedAt).toLocaleDateString('de-DE')}</Hint><Btn title="Weiterbearbeiten" disabled={busy} onPress={()=>resumeDraft(d)}/><Btn title="Entwurf löschen" disabled={busy} onPress={()=>deleteDraft(d)}/></View>)}
+    </Panel>}
+    <Field label="Rechnungen suchen" value={invoiceQuery} disabled={busy} placeholder="Rechnungsnummer, Aktenzeichen, Empfänger" onChangeText={v=>{setInvoiceQuery(v);setSelected('');}}/>
+    <Choice choices={INVOICE_FILTERS.map(id=>({id,label:id}))} value={invoiceFilter} disabled={busy} onChange={v=>{setInvoiceFilter(v);setSelected('');}}/>
+    <Hint>{visibleInvoices.length} von {all.length} Testrechnungen</Hint>
+    {!visibleInvoices.length&&<Hint>{all.length?'Keine passenden Rechnungen.':'Noch keine Testrechnungen vorhanden.'}</Hint>}
+    {visibleInvoices.map(x=><TouchableOpacity key={x.id} accessibilityRole="button" disabled={busy} style={[s.panel,activeInvoice?.id===x.id&&s.selected]} onPress={()=>{setSelected(x.id);setPayment({amount:'',date:today(),note:''});}}><Text style={s.subtitle}>{x.number} · {status(x)}</Text><Hint>{x.recipient} · {x.caseNumber||'Individuell'}</Hint><Text style={s.value}>{euro(outstanding(x))} offen</Text></TouchableOpacity>)}
     {!!activeInvoice&&<Panel title={activeInvoice.number}>
       <Hint>{activeInvoice.recipient} · fällig {activeInvoice.dueDate}</Hint>
       {activeInvoice.items.map((x,i)=><Summary key={i} label={x.label+' × '+x.quantity} value={euro(x.total)}/>)}

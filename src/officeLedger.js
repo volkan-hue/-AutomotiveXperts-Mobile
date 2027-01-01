@@ -11,7 +11,7 @@ const FEE_SOURCES=[
  {id:'bvsk',label:'BVSK · Honorarbefragung',url:'https://honorarrechner.bvsk.de/',termsUrl:'https://static.bvsk-it.de/honorarbefragung/Nutzungsbedingungen_2024.pdf'},
  {id:'vks',label:'VKS · Honorarumfrage',url:'https://www.vks-24.de/honorartableau-honorarumfrage/'},
 ];
-const freshOffice=()=>({version:1,defaultFeeSource:'own',profile:{name:'',address:'',taxId:'',iban:'',email:''},tables:{},invoices:[],offers:[],documents:[]});
+const freshOffice=()=>({version:1,defaultFeeSource:'own',profile:{name:'',address:'',taxId:'',iban:'',email:''},tables:{},invoices:[],invoiceDrafts:[],offers:[],documents:[]});
 const id=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,12);
 function money(value,{optional=false}={}){
  const raw=String(value??'').trim();
@@ -142,6 +142,39 @@ function automaticInvoiceProposal(office,report,vehicle,{source=office.defaultFe
  return {basis,fee,items:[{label:'Gutachterhonorar',quantity:'1',unit:amount(fee)},...expenses.items],notes:expenses.notes,photoCount:expenses.photoCount,
   feeSource:tableAttribution(source,table)+' · '+(mode==='total'?'Totalschaden':'Reparaturschaden')+' · '+euro(basis)+(manual?' · geprüfte manuelle Bemessungsgrundlage':' · aus Gutachten'),expenseSource:tableAttribution(source,table)};
 }
+// Local, unnumbered working copies. Incomplete forms are intentionally allowed.
+function saveInvoiceDraft(office,form,notes=[],draftId='',now=new Date()){
+ const drafts=office.invoiceDrafts||[];
+ const existing=drafts.find(d=>d.id===draftId);
+ if(draftId&&!existing)throw Error('Der Rechnungsentwurf ist nicht mehr vorhanden.');
+ const snapshot={};
+ for(const key of ['reportId','caseNumber','recipient','address','serviceDate','issueDate','dueDate','vat','taxNote','feeSource','expenseSource'])snapshot[key]=String(form[key]??'');
+ if(!Array.isArray(form.items)||!form.items.length)throw Error('Mindestens eine Entwurfsposition erforderlich.');
+ snapshot.items=form.items.map(row=>({label:String(row.label??''),quantity:String(row.quantity??''),unit:String(row.unit??'')}));
+ const draft={id:existing?.id||id(),form:snapshot,notes:notes.map(String),updatedAt:now.toISOString()};
+ return {...office,invoiceDrafts:[draft,...drafts.filter(d=>d.id!==draft.id)]};
+}
+function removeInvoiceDraft(office,draftId){
+ return {...office,invoiceDrafts:(office.invoiceDrafts||[]).filter(d=>d.id!==draftId)};
+}
+function finalizeInvoiceDraft(office,form,draftId='',now=new Date()){
+ if(draftId&&!(office.invoiceDrafts||[]).some(d=>d.id===draftId))throw Error('Der Rechnungsentwurf ist nicht mehr vorhanden.');
+ const invoice=createInvoice(office,form,now);
+ return {invoice,office:{...removeInvoiceDraft(office,draftId),invoices:[invoice,...office.invoices]}};
+}
+const INVOICE_FILTERS=['Alle','Unbezahlt','Offen','Teilbezahlt','Überfällig','Bezahlt'];
+function filterInvoices(invoices,query='',filter='Alle',today=formatGermanDate(new Date())){
+ if(!INVOICE_FILTERS.includes(filter))throw Error('Unbekannter Rechnungsfilter.');
+ const normalize=value=>String(value??'').normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase().replace(/ß/g,'ss');
+ const terms=normalize(query).trim().split(/\s+/).filter(Boolean);
+ return invoices.filter(invoice=>{
+  const current=status(invoice,today);
+  if(filter==='Unbezahlt'&&outstanding(invoice)<=0)return false;
+  if(filter!=='Alle'&&filter!=='Unbezahlt'&&current!==filter)return false;
+  const haystack=normalize([invoice.number,invoice.recipient,invoice.address,invoice.caseNumber,invoice.issueDate,invoice.dueDate].join(' '));
+  return terms.every(term=>haystack.includes(term));
+ });
+}
 function nextInvoiceNumber(invoices,date){
  const prefix='RE-'+date.getFullYear()+'-';
  const max=Math.max(0,...invoices.map(x=>typeof x.number==='string'&&x.number.startsWith(prefix)&&/^\d{1,9}$/.test(x.number.slice(prefix.length))?Number(x.number.slice(prefix.length)):0));
@@ -215,4 +248,4 @@ function reminderHtml(invoice,reminder){
  return documentHtml(reminder.stage,'<p>'+esc(invoice.recipient)+'<br>'+newline(invoice.address)+'</p><p>Datum: '+esc(reminder.date)+'</p><p>Bezug: Rechnung '+esc(invoice.number)+' vom '+esc(invoice.issueDate)+'. Nach unserem derzeitigen Stand ist ein Betrag von '+esc(euro(reminder.balance))+' offen. Bitte prüfen Sie den Zahlungseingang und überweisen Sie den noch offenen Betrag bis zum '+esc(reminder.deadline)+'.</p>'+(reminder.fee?'<p>Zusätzliche Mahnkosten (vor Verwendung zu prüfen): '+esc(euro(reminder.fee))+'</p>':'')+'<p>IBAN: '+esc(invoice.issuer.iban)+'</p><p>Wenn die Überweisung bereits erfolgt ist, betrachten Sie dieses Schreiben bitte als gegenstandslos.</p>',invoice.issuer);
 }
 const extraHtml=(doc,issuer)=>documentHtml(doc.title,'<p>'+esc(doc.recipient)+'<br>'+newline(doc.address)+'</p><p>'+esc(doc.date)+'</p><p>'+newline(doc.text)+'</p>',issuer);
-module.exports={PROVIDERS,FEE_SOURCES,EXPENSE_RATES,validateTableAuthorization,tableAttribution,normalizeExpenseRates,billablePhotoCount,expenseProposal,automaticInvoiceProposal,freshOffice,money,euro,amount,feeBasis,parseTable,suggestFee,lineItem,totals,nextInvoiceNumber,createInvoice,paid,outstanding,status,recordPayment,reminderDraft,createOffer,saveDocument,invoiceHtml,reminderHtml,extraHtml};
+module.exports={INVOICE_FILTERS,filterInvoices,saveInvoiceDraft,removeInvoiceDraft,finalizeInvoiceDraft,PROVIDERS,FEE_SOURCES,EXPENSE_RATES,validateTableAuthorization,tableAttribution,normalizeExpenseRates,billablePhotoCount,expenseProposal,automaticInvoiceProposal,freshOffice,money,euro,amount,feeBasis,parseTable,suggestFee,lineItem,totals,nextInvoiceNumber,createInvoice,paid,outstanding,status,recordPayment,reminderDraft,createOffer,saveDocument,invoiceHtml,reminderHtml,extraHtml};

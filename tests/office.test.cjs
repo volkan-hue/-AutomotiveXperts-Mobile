@@ -111,3 +111,51 @@ test('BVSK requires explicit office-recorded software authorization and source c
  assert.equal(p.fee,12300);assert.match(p.feeSource,/Synthetische Testspalte/);
  assert.doesNotMatch(p.feeSource,/Nur synthetischer Testnachweis/);
 });
+
+test('drafts preserve incomplete forms and notes without allocating a number or modifying old ledgers',()=>{
+ const old=office();delete old.invoiceDrafts;
+ const incomplete={...form(),recipient:'',items:[{label:'Gutachten',quantity:'1',unit:''}]};
+ const db=o.saveInvoiceDraft(old,incomplete,['Fotoanzahl prüfen'],'',now);
+ const d=db.invoiceDrafts[0];
+ assert.equal(old.invoiceDrafts,undefined);assert.equal(db.invoices.length,0);
+ assert.equal(d.form.recipient,'');assert.equal(d.form.items[0].unit,'');assert.deepEqual(d.notes,['Fotoanzahl prüfen']);assert.equal(d.number,undefined);
+ incomplete.items[0].unit='999';assert.equal(d.form.items[0].unit,'');
+ assert.deepEqual(JSON.parse(JSON.stringify(db)).invoiceDrafts,db.invoiceDrafts);
+ const revised=o.saveInvoiceDraft(db,{...form(),recipient:'Anderer Test'},[],d.id,now);
+ assert.equal(revised.invoiceDrafts.length,1);assert.equal(revised.invoiceDrafts[0].id,d.id);
+ assert.equal(revised.invoiceDrafts[0].form.recipient,'Anderer Test');assert.equal(d.form.recipient,'');
+});
+test('finalization removes only the chosen draft and only when invoice validation succeeds',()=>{
+ let db=o.saveInvoiceDraft(office(),form(),[],'',now);
+ const first=db.invoiceDrafts[0];
+ db=o.saveInvoiceDraft(db,{...form(),reportId:'B'},[],'',now);
+ const second=db.invoiceDrafts[0];
+ assert.throws(()=>o.finalizeInvoiceDraft(db,{...form(),recipient:''},first.id,now));
+ assert.equal(db.invoiceDrafts.length,2);assert.equal(db.invoices.length,0);
+ const result=o.finalizeInvoiceDraft(db,first.form,first.id,now);
+ assert.equal(result.invoice.number,'RE-2026-0001');assert.equal(result.office.invoices.length,1);
+ assert.deepEqual(result.office.invoiceDrafts.map(d=>d.id),[second.id]);
+ const next=o.finalizeInvoiceDraft(result.office,second.form,second.id,now);
+ assert.equal(next.invoice.number,'RE-2026-0002');assert.equal(next.office.invoiceDrafts.length,0);
+ assert.throws(()=>o.finalizeInvoiceDraft(next.office,first.form,first.id,now),/nicht mehr vorhanden/);
+ assert.equal(o.removeInvoiceDraft(db,first.id).invoices.length,0);
+ assert.equal(o.removeInvoiceDraft(db,first.id).invoiceDrafts[0].id,second.id);
+});
+test('invoice search combines number, case, recipient and payment status including overdue partial payments',()=>{
+ const db=office(),a=o.createInvoice(db,{...form(),recipient:'Müller GmbH',caseNumber:'AX-100'},now);
+ const b=o.createInvoice({...db,invoices:[a]},{...form(),recipient:'Schulz GmbH',caseNumber:'AX-200',dueDate:'30.12.2026'},now);
+ const c=o.createInvoice({...db,invoices:[a,b]},{...form(),recipient:'Müller & Söhne',caseNumber:'AX-300'},now);
+ const d=o.createInvoice({...db,invoices:[a,b,c]},{...form(),recipient:'Straße GmbH',caseNumber:'AX-400',dueDate:'30.12.2026'},now);
+ const day='16.12.2026',part=o.recordPayment(a,{amount:'100',date:'02.12.2026'},day);
+ const paid=o.recordPayment(c,{amount:o.amount(c.gross),date:'02.12.2026'},day);
+ const timelyPart=o.recordPayment(d,{amount:'50',date:'02.12.2026'},day);
+ const list=[part,b,paid,timelyPart];
+ assert.deepEqual(o.filterInvoices(list,'muller ax-100','Alle',day),[part]);
+ assert.deepEqual(o.filterInvoices(list,'RE-2026-0002','Offen',day),[b]);
+ assert.deepEqual(o.filterInvoices(list,'muller','Bezahlt',day),[paid]);
+ assert.deepEqual(o.filterInvoices(list,'strasse','Teilbezahlt',day),[timelyPart]);
+ assert.deepEqual(o.filterInvoices(list,'','Unbezahlt',day),[part,b,timelyPart]);
+ assert.deepEqual(o.filterInvoices(list,'','Überfällig',day),[part]);
+ assert.deepEqual(o.filterInvoices(list,'unbekannt','Alle',day),[]);
+ assert.deepEqual(list,[part,b,paid,timelyPart]);
+});
