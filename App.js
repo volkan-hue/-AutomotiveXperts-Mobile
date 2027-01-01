@@ -5,9 +5,12 @@ import {PhotoSection, VehicleScan, preparePhotos, removePhotoFiles, unusedPhotoP
 import {validateKba} from './src/vehicleDocument';
 import {scanPatch} from './src/scanReview';
 import {GROUPS,FIELDS,emptyVehicleFields,fieldLabel} from './src/vehicleFields';
-import {STEPS,TYPES,draft,progress,reviewIssues,filterReports,vehicleName,isReviewed} from './src/reportWorkflow';
+import {STEPS,TYPES,draft,progress,reviewIssues,reviewDetails,filterReports,vehicleName,isReviewed} from './src/reportWorkflow';
 import CalendarField from './src/CalendarField';
 import DamageMap from './src/DamageMap';
+import DamageFindings from './src/DamageFindings';
+import TextSnippets from './src/TextSnippets';
+import {damageNarrative} from './src/reportContent';
 import {zoneLabels} from './src/damageZones';
 import {nextCaseNumber} from './src/reportDates';
 import {exportReportPdf} from './src/PdfExport';
@@ -77,6 +80,7 @@ export default function App() {
   const [reportReturnScreen, setReportReturnScreen] = useState('reports');
   const [selectedVehicle, setSelectedVehicle] = useState(null);
   const [step, setStep] = useState(0);
+  const [findingEditorOpen,setFindingEditorOpen]=useState(false);
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState('Alle');
   const [vehicleQuery, setVehicleQuery] = useState('');
@@ -138,7 +142,7 @@ export default function App() {
     const assignedNumber=entry?null:nextCaseNumber(dataRef.current.reports);
     const item=draft(entry||{id:makeId(),title:assignedNumber,assignedNumber,createdAt:new Date().toISOString()});
     reportRef.current=item;setReport(item);setSaveState(entry?'Lokal gespeichert':'Noch nicht gespeichert');
-    setStep(0);setVehicleQuery('');setReportReturnScreen(from);setScreen('reportForm');
+    setStep(0);setFindingEditorOpen(false);setVehicleQuery('');setReportReturnScreen(from);setScreen('reportForm');
   }
   async function saveVehicle() {
     if (!vehicle.plate.trim() && !vehicle.make.trim() && !vehicle.vin.trim() && !(vehicle.hsn.trim() && vehicle.tsn.trim())) {
@@ -164,6 +168,7 @@ export default function App() {
   }
   function changeStep(index) {
     if (locked || saveLock.current) return;
+    if(findingEditorOpen){Alert.alert('Befund noch nicht übernommen','Bitte den aktuellen Befund übernehmen oder abbrechen, bevor du den Bereich wechselst.');return;}
     setStep(index); scroll.current?.scrollTo({y:0,animated:false});
   }
   async function saveReport(status='Entwurf',target='reports') {
@@ -203,6 +208,7 @@ export default function App() {
   function back() {
     if (busy || mediaBusy || saveLock.current) return;
     if(screen==='reportForm'){
+      if(findingEditorOpen){Alert.alert('Befund noch nicht übernommen','Bitte den aktuellen Befund übernehmen oder abbrechen.');return;}
       if(saveState==='Noch nicht gespeichert'){setScreen(reportReturnScreen);return;}
       saveReport(isReviewed(reportRef.current)&&!reviewIssues(reportRef.current,dataRef.current.vehicles.find(v=>v.id===reportRef.current.vehicleId)).length?'Zur Prüfung':'Entwurf',reportReturnScreen);return;
     }
@@ -224,7 +230,9 @@ export default function App() {
       autoCapitalize={['plate','vin','tsn','tsnFull'].includes(f.key)?'characters':'sentences'} onChangeText={val=>setVehicleField(f.key,val)}/>;
   const linkedVehicle = data.vehicles.find(v=>v.id===report.vehicleId);
   const stages = progress(report,linkedVehicle);
-  const issues = reviewIssues(report,linkedVehicle);
+  const checks = reviewDetails(report,linkedVehicle);
+  const issues = checks.filter(c=>c.severity==='blocking');
+  const hints = checks.filter(c=>c.severity==='hint');
   const reportRows = rows => rows.map(r=>{
     const v=data.vehicles.find(v=>v.id===r.vehicleId);
     const done=progress(r,v).filter(x=>x.complete).length;
@@ -238,6 +246,8 @@ export default function App() {
   });
   const df=(key,label)=><CalendarField key={key} label={label} value={report[key]} onChangeText={value=>updateReport({[key]:value})} disabled={locked}/>;
   const rf = (key,label,options={}) => <Field key={key} label={label} value={report[key]} onChangeText={value=>updateReport({[key]:value,...(['residualValue','replacementValue'].includes(key)?{[key+'Source']:null}:{})})} disabled={locked} {...options}/>;
+  const tf=(key,label)=><View key={key}>{rf(key,label,{multiline:true})}<TextSnippets field={key} value={report[key]} onChange={value=>updateReport({[key]:value})} disabled={locked}/></View>;
+  const checkLink=c=><TouchableOpacity key={c.code} accessibilityRole="button" accessibilityLabel={c.message+' '+STEPS[c.step].title+' öffnen'} disabled={locked} onPress={()=>changeStep(c.step)} style={s.checkLink}><Text style={c.severity==='blocking'?s.issue:s.hint}>{c.message}</Text><Text style={s.link}>{STEPS[c.step].short} öffnen ›</Text></TouchableOpacity>;
   let body;
   if (!ready) body = <View style={s.center}>{error ? <><Text style={s.description}>{error}</Text><Button title="Erneut laden" primary onPress={load}/></> : <ActivityIndicator size="large" color="#8fe0cc"/>}</View>;
   else if (screen === 'home') body = <>
@@ -301,8 +311,15 @@ export default function App() {
       </Section>}
     </>}
     {step===2&&<>
-      <Section title="Besichtigung">{df('inspectionDate','Besichtigungsdatum')}{rf('inspectionPlace','Besichtigungsort')}{rf('condition','Allgemeiner Fahrzeugzustand',{multiline:true})}</Section>
-      <Section title="Schadensaufnahme"><DamageMap value={report.damageZones} disabled={locked} onChange={damageZones=>updateReport({damageZones})}/>{rf('damage','Schadensbeschreibung',{multiline:true})}{rf('oldDamage','Altschäden (unrepariert)',{multiline:true})}{rf('priorDamage','Vorschäden / frühere Reparaturen',{multiline:true})}{rf('notes','Feststellungen / Notizen',{multiline:true})}</Section>
+      <Section title="Besichtigung">{df('inspectionDate','Besichtigungsdatum')}{rf('inspectionPlace','Besichtigungsort')}{tf('condition','Allgemeiner Fahrzeugzustand')}</Section>
+      <Section title="Schadensaufnahme">
+        <DamageMap value={report.damageZones} disabled={locked} onChange={damageZones=>updateReport({damageZones})}/>
+        <DamageFindings key={report.id} report={report} disabled={locked} onChange={updateReport} onEditingChange={setFindingEditorOpen}/>
+        {rf('damage','Ergänzende Schadensbeschreibung (Freitext)',{multiline:true})}{tf('oldDamage','Altschäden (unrepariert)')}{tf('priorDamage','Vorschäden / frühere Reparaturen')}{rf('notes','Feststellungen / Notizen',{multiline:true})}
+      </Section><Section title="Sachverständige Beurteilung">
+        <Text style={s.hint}>Eigene fachliche Feststellungen. Keine automatische Ursachenbewertung oder Reparaturlösung.</Text>
+        {tf('inspectionLimits','Besichtigungsumfang / Einschränkungen')}{tf('repairNotes','Reparaturweg / weitere Prüfungen')}{tf('assessment','Fachliche Zusammenfassung')}
+      </Section>
     </>}
     {step===3&&<PhotoSection title="Gutachtenfotos" disabled={locked} onActivity={setMediaBusy} photos={report.photos} onChange={photos=>updateReport({photos})}/>}
     {step===4&&<>
@@ -331,8 +348,9 @@ export default function App() {
         <Button title="Honorar / Büro für diesen Vorgang" disabled={locked} onPress={()=>{setOfficeReportId(report.id);saveReport(isReviewed(report)&&issues.length===0?'Zur Prüfung':'Entwurf','office');}}/>
       </Section><Section title="Prüfübersicht">
         <Fact label="Auftraggeber" value={report.claimant}/><Fact label="Gutachtenart" value={report.type}/><Fact label="Fahrzeug" value={linkedVehicle?vehicleName(linkedVehicle):''}/>
-        <Fact label="Besichtigung" value={report.inspectionDate}/><Fact label="Markierte Schadensbereiche" value={zoneLabels(report.damageZones).join(', ')}/><Fact label="Schaden" value={report.damage}/><Fact label="Altschäden" value={report.oldDamage}/><Fact label="Vorschäden" value={report.priorDamage}/><Fact label="Gutachtenfotos" value={String(report.photos.length)}/>
-        {issues.length ? <><Text style={s.sectionTitle}>Noch offen</Text>{issues.map(issue=><Text key={issue} style={s.issue}>• {issue}</Text>)}</> : <Text style={s.success}>✓ Grundangaben zur Prüfung vorhanden</Text>}
+        <Fact label="Besichtigung" value={report.inspectionDate}/><Fact label="Markierte Schadensbereiche" value={zoneLabels(report.damageZones).join(', ')}/><Fact label="Erfasste Befunde" value={damageNarrative(report)}/><Fact label="Ergänzende Schadensbeschreibung" value={report.damage}/><Fact label="Altschäden" value={report.oldDamage}/><Fact label="Vorschäden" value={report.priorDamage}/><Fact label="Gutachtenfotos" value={String(report.photos.length)}/><Fact label="Besichtigungsumfang" value={report.inspectionLimits}/><Fact label="Reparaturweg / weitere Prüfungen" value={report.repairNotes}/><Fact label="Fachliche Zusammenfassung" value={report.assessment}/>
+        {issues.length ? <><Text style={s.sectionTitle}>Pflichtangaben noch offen ({issues.length})</Text>{issues.map(checkLink)}</> : <Text style={s.success}>✓ Grundangaben zur Prüfung vorhanden</Text>}
+        {!!hints.length&&<><Text style={s.sectionTitle}>Weitere Hinweise zur fachlichen Prüfung</Text>{hints.map(checkLink)}</>}
         <Text style={s.hint}>„Zur Prüfung“ kennzeichnet einen lokalen Entwurf, kein rechtsgültiges oder fertig freigegebenes Gutachten.</Text>
         <Button title="PDF-Entwurf erstellen / teilen" disabled={locked} onPress={shareDraft}/><Button title="Zur Prüfung speichern" primary disabled={locked||issues.length>0} onPress={()=>saveReport('Zur Prüfung')}/>
       </Section>
@@ -350,6 +368,7 @@ export default function App() {
   </KeyboardAvoidingView></SafeAreaView>;
 }
 const s = StyleSheet.create({
+  checkLink:{borderBottomWidth:1,borderColor:'#344451',paddingVertical:10,gap:4,minHeight:48},
   container:{flex:1,backgroundColor:'#101318'},flex:{flex:1},grow:{flex:1},header:{paddingHorizontal:20,paddingTop:14,paddingBottom:12,borderBottomWidth:1,borderColor:'#293440'},
   brand:{color:'#F4F7FA',fontSize:24,fontWeight:'800',letterSpacing:-.7},brandAccent:{color:'#8BE0CD'},headerTag:{fontSize:10,letterSpacing:1.5,color:'#A4B5C4',fontWeight:'700'},back:{paddingVertical:12,alignSelf:'flex-start'},content:{paddingHorizontal:20,paddingVertical:20,paddingBottom:32},center:{justifyContent:'center'},welcome:{color:'#F4F7FA',fontSize:28,fontWeight:'800',marginBottom:14},sectionTitle:{color:'#F4F7FA',fontSize:18,fontWeight:'700',marginBottom:12},description:{color:'#C7CDD6',fontSize:16,lineHeight:24,marginBottom:20},
   button:{padding:15,minHeight:50,borderRadius:12,alignItems:'center',marginBottom:10,justifyContent:'center'},primary:{backgroundColor:'#8BE0CD'},secondary:{borderWidth:1,borderColor:'#3F5361',backgroundColor:'#1C252E'},disabled:{opacity:0.45},primaryText:{color:'#102B29',fontSize:16,fontWeight:'800',textAlign:'center'},buttonText:{color:'#F4F7FA',fontSize:15,fontWeight:'600',textAlign:'center'},field:{marginBottom:16},label:{color:'#BFCBD6',fontSize:14,fontWeight:'600',marginBottom:7},input:{borderWidth:1,borderColor:'#3B4B5A',borderRadius:10,padding:12,color:'#FFFFFF',fontSize:16,backgroundColor:'#121A22',minHeight:50},multiline:{minHeight:105,textAlignVertical:'top'},
