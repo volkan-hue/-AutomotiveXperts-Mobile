@@ -159,3 +159,72 @@ test('invoice search combines number, case, recipient and payment status includi
  assert.deepEqual(o.filterInvoices(list,'unbekannt','Alle',day),[]);
  assert.deepEqual(list,[part,b,paid,timelyPart]);
 });
+
+test('offer comparison separates rest value and replacement value, tax basis and validity',()=>{
+ const make=(a)=>o.createOffer({provider:'CARTV',reportId:'R',reference:'Test',date:'01.12.2026',validUntil:'08.12.2026',amount:'1000',taxBasis:'gross',...a});
+ const high=make({provider:'AUTOonline',amount:'1250'}),low=make({amount:'1000'});
+ const expired=make({validUntil:'05.12.2026',amount:'9000'}),future=make({date:'07.12.2026',validUntil:'10.12.2026',amount:'9500'});
+ const undated=make({validUntil:'',amount:'8500'}),net=make({taxBasis:'net',amount:'2000'});
+ const wbw=make({provider:'VALUEpilot',amount:'5000'}),unknown=make({taxBasis:'unknown',amount:'9999'});
+ const other=make({reportId:'OTHER',amount:'99999'}),list=[low,expired,unknown,high,future,undated,net,wbw,other],day='06.12.2026';
+ const groups=o.compareOffers(list,'R',day);
+ const g=groups.find(g=>g.kind==='Restwert'&&g.basis==='gross');
+ assert.equal(g.highest,125000);assert.equal(g.comparedCount,2);assert.deepEqual(g.offers.slice(0,2),[high,low]);assert.equal(g.offers.length,5);
+ assert.equal(groups.find(g=>g.kind==='Restwert'&&g.basis==='net').highest,200000);
+ assert.equal(groups.find(g=>g.kind==='Restwert'&&g.basis==='unknown').highest,null);
+ assert.equal(groups.find(g=>g.kind==='Wiederbeschaffungswert').highest,500000);
+ assert.deepEqual(o.compareOffers(list,'',day),[]);
+ assert.deepEqual(list,[low,expired,unknown,high,future,undated,net,wbw,other]);
+});
+test('offer import only with confirmed basis and valid date; unknown expiry is explicitly labelled',()=>{
+ const make=a=>o.createOffer({provider:'CARTV',reportId:'R',reference:'X',date:'01.12.2026',validUntil:'08.12.2026',amount:'1000',taxBasis:'gross',...a});
+ const day='06.12.2026',base=make({});
+ assert.equal(o.offerImportProblem(base,day),'');assert.equal(o.offerAvailability(base,'08.12.2026'),'Gültig');
+ assert.equal(o.offerAvailability({...base,date:'31.02.2026'},day),'Ungültige Datumsangaben');
+ assert.match(o.offerImportProblem(make({validUntil:'05.12.2026'}),day),/Abgelaufen/);
+ assert.match(o.offerImportProblem(make({date:'07.12.2026'}),day),/Zukünftig/);
+ assert.equal(o.offerAvailability(make({validUntil:''}),day),'Gültigkeit offen');
+ assert.equal(o.offerImportProblem(make({validUntil:''}),day),'');
+ const legacy={...base};delete legacy.taxBasis;
+ assert.equal(o.offerTaxLabel(legacy),'Nicht eindeutig');assert.match(o.offerImportProblem(legacy,day),/Steuerbasis/);
+ const db={...office(),offers:[legacy,make({})]};
+ const updated=o.confirmOfferTaxBasis(db,legacy.id,'net');
+ assert.equal(legacy.taxBasis,undefined);assert.equal(updated.offers[0].taxBasis,'net');assert.equal(updated.offers[0].id,legacy.id);assert.equal(updated.offers[1],db.offers[1]);
+ assert.equal(o.offerImportProblem(updated.offers[0],day),'');assert.throws(()=>o.confirmOfferTaxBasis(updated,legacy.id,'gross'));assert.throws(()=>o.confirmOfferTaxBasis(db,legacy.id,'unknown'));
+ assert.throws(()=>make({taxBasis:'invalid'}),/Steuerbasis/);
+});
+test('imported non-gross or legacy WBW is not silently treated as gross in fee automation',()=>{
+ const r={id:'R',billingMode:'total',replacementValue:'5000',replacementValueSource:{provider:'VALUEpilot',reference:'X',taxBasis:'net'}};
+ const db={...office(),tables:{own:{version:'TEST',rows:o.parseTable('5000;600\n10000;800')}}};
+ assert.throws(()=>o.automaticInvoiceProposal(db,r),/nicht als brutto/);
+ assert.throws(()=>o.feeBasis({...r,replacementValueSource:{provider:'VALUEpilot'}},'total'),/nicht als brutto/);
+ assert.equal(o.automaticInvoiceProposal(db,r,null,{override:'6000'}).fee,80000);
+ assert.equal(o.automaticInvoiceProposal(db,{...r,replacementValueSource:{taxBasis:'gross'}}).fee,60000);
+ assert.equal(o.automaticInvoiceProposal(db,{...r,replacementValueSource:null}).fee,60000);
+});
+test('VAT document uses an explicit reviewed amount and immutable source invoice snapshot',()=>{
+ const i=o.createInvoice(office(),form(),now),db={...office(),invoices:[i]};
+ assert.throws(()=>o.prepareVatDocument(i,''));assert.throws(()=>o.prepareVatDocument(i,'0'));
+ assert.throws(()=>o.prepareVatDocument(i,o.amount(i.tax+1)),/überschreiten/);
+ const draft=o.prepareVatDocument(i,'50');
+ assert.equal(draft.recipient,i.recipient);assert.equal(draft.address,i.address);assert.equal(draft.reportId,i.reportId);
+ assert.equal(draft.invoiceLink.requested,5000);assert.equal(draft.invoiceLink.tax,i.tax);
+ assert.match(draft.text,/RE-2026-0001/);assert.match(draft.text,/50,00/);assert.match(draft.text,/TEST/);
+ const doc=o.saveDocument({...draft,recipient:'Geprüfter Empfänger'},db);
+ assert.equal(doc.recipient,'Geprüfter Empfänger');assert.equal(doc.invoiceLink.number,i.number);assert.equal(doc.issuer.iban,i.issuer.iban);
+ assert.equal(o.documentLinkProblem(db,doc),'');assert.match(o.extraHtml(doc,doc.issuer),/TESTDOKUMENT/);
+ const changed=o.recordPayment(i,{amount:'10',date:'02.12.2026'},'03.12.2026'),newDb={...db,invoices:[changed]};
+ assert.match(o.documentLinkProblem(newDb,doc),/Rechnungsstand/);assert.throws(()=>o.saveDocument(draft,newDb),/Rechnungsstand/);
+ assert.match(o.documentLinkProblem({...db,invoices:[]},doc),/Rechnungsstand/);
+ assert.match(o.documentLinkProblem(db,{...doc,reportId:'WRONG'}),/Rechnungsstand/);
+});
+test('VAT request refuses paid, zero-tax and too-large remaining tax requests',()=>{
+ const i=o.createInvoice(office(),form(),now);
+ const nearlyPaid=o.recordPayment(i,{amount:o.amount(i.gross-100),date:'02.12.2026'},'03.12.2026');
+ assert.throws(()=>o.prepareVatDocument(nearlyPaid,'1,01'),/überschreiten/);
+ assert.equal(o.prepareVatDocument(nearlyPaid,'1').invoiceLink.requested,100);
+ const paid=o.recordPayment(i,{amount:o.amount(i.gross),date:'02.12.2026'},'03.12.2026');
+ assert.throws(()=>o.prepareVatDocument(paid,'1'),/Nur für offene/);
+ const zero=o.createInvoice(office(),{...form(),vat:0,taxNote:'Synthetischer Test'},now);
+ assert.throws(()=>o.prepareVatDocument(zero,'1'),/Nur für offene/);
+});

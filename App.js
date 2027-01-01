@@ -13,7 +13,7 @@ import {nextCaseNumber} from './src/reportDates';
 import {exportReportPdf} from './src/PdfExport';
 import {createRecordWriter} from './src/localRecords';
 import Office from './src/Office';
-import {amount} from './src/officeLedger';
+import {amount,offerTaxLabel,offerImportProblem} from './src/officeLedger';
 
 const STORAGE_KEY = 'automotivexperts.local.drafts.v1';
 const emptyVehicle = () => ({ ...emptyVehicleFields(), photos: [] });
@@ -196,8 +196,9 @@ export default function App() {
   async function applyOfficeOffer(offer){
     const current=dataRef.current.reports.find(r=>r.id===offer.reportId);
     if(!current)return false;
+    const issue=offerImportProblem(offer);if(issue)throw Error(issue);
     const key=offer.kind==='Wiederbeschaffungswert'?'replacementValue':'residualValue';
-    return !!(await persistRecord('reports',{...current,[key]:amount(offer.amount),[key+'Source']:{provider:offer.provider,reference:offer.reference,date:offer.date,validUntil:offer.validUntil,note:offer.note},status:'Entwurf',updatedAt:new Date().toISOString()}));
+    return !!(await persistRecord('reports',{...current,[key]:amount(offer.amount),[key+'Source']:{provider:offer.provider,reference:offer.reference,date:offer.date,validUntil:offer.validUntil,taxBasis:offer.taxBasis,note:offer.note},status:'Entwurf',updatedAt:new Date().toISOString()}));
   }
   function back() {
     if (busy || mediaBusy || saveLock.current) return;
@@ -309,9 +310,9 @@ export default function App() {
         <Text style={s.hint}>Keine automatische Kalkulation oder Fahrzeugbewertung. Beträge aus deiner geprüften Kalkulation übernehmen.</Text>
         {rf('repairCost','Reparaturkosten netto (€)',{keyboardType:'decimal-pad'})}
         {rf('replacementValue','Wiederbeschaffungswert (€)',{keyboardType:'decimal-pad'})}
-        {!!report.replacementValueSource&&<Text style={s.hint}>Quelle: {report.replacementValueSource.provider} · {report.replacementValueSource.reference}</Text>}
+        {!!report.replacementValueSource&&<Text style={s.hint}>Quelle: {report.replacementValueSource.provider} · {report.replacementValueSource.reference} · {offerTaxLabel(report.replacementValueSource)}</Text>}
         {rf('residualValue','Restwert (€)',{keyboardType:'decimal-pad'})}
-        {!!report.residualValueSource&&<Text style={s.hint}>Quelle: {report.residualValueSource.provider} · {report.residualValueSource.reference}</Text>}
+        {!!report.residualValueSource&&<Text style={s.hint}>Quelle: {report.residualValueSource.provider} · {report.residualValueSource.reference} · {offerTaxLabel(report.residualValueSource)}</Text>}
         {rf('depreciation','Wertminderung (€)',{keyboardType:'decimal-pad'})}
         <Text style={s.sectionTitle}>Abrechnungsdaten</Text>
         <View style={s.statRow}><View style={s.grow}><Button title="Reparaturschaden" primary={report.billingMode==='repair'} disabled={locked} onPress={()=>updateReport({billingMode:'repair',billingBasis:''})}/></View><View style={s.grow}><Button title="Totalschaden" primary={report.billingMode==='total'} disabled={locked} onPress={()=>updateReport({billingMode:'total',billingBasis:''})}/></View></View>

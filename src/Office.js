@@ -4,14 +4,14 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
 import {formatGermanDate,parseGermanDate} from './reportDates';
-import {INVOICE_FILTERS,filterInvoices,saveInvoiceDraft,removeInvoiceDraft,finalizeInvoiceDraft,PROVIDERS,FEE_SOURCES,EXPENSE_RATES,validateTableAuthorization,tableAttribution,normalizeExpenseRates,expenseProposal,automaticInvoiceProposal,billablePhotoCount,freshOffice,money,euro,amount,feeBasis,parseTable,suggestFee,lineItem,totals,paid,outstanding,status,recordPayment,reminderDraft,createOffer,saveDocument,invoiceHtml,reminderHtml,extraHtml} from './officeLedger';
+import {OFFER_TAX_BASES,offerTaxLabel,offerAvailability,offerImportProblem,confirmOfferTaxBasis,compareOffers,prepareVatDocument,documentLinkProblem,INVOICE_FILTERS,filterInvoices,saveInvoiceDraft,removeInvoiceDraft,finalizeInvoiceDraft,PROVIDERS,FEE_SOURCES,EXPENSE_RATES,validateTableAuthorization,tableAttribution,normalizeExpenseRates,expenseProposal,automaticInvoiceProposal,billablePhotoCount,freshOffice,money,euro,amount,feeBasis,parseTable,suggestFee,lineItem,totals,paid,outstanding,status,recordPayment,reminderDraft,createOffer,saveDocument,invoiceHtml,reminderHtml,extraHtml} from './officeLedger';
 
 const KEY='automotivexperts.local.office.v1';
 const today=()=>formatGermanDate(new Date());
 const plusDays=(n,from=new Date())=>{const d=new Date(from);d.setDate(d.getDate()+n);return formatGermanDate(d);};
 const emptyLine=(label='',unit='',quantity='1')=>({label,unit,quantity});
 const invoiceForm=()=>({reportId:'',caseNumber:'',recipient:'',address:'',serviceDate:today(),issueDate:today(),dueDate:plusDays(14),vat:'19',taxNote:'',items:[emptyLine('Gutachterhonorar')],feeSource:'',expenseSource:''});
-const emptyOffer=reportId=>({reportId:reportId||'',provider:'CARTV',amount:'',date:today(),validUntil:'',reference:'',note:''});
+const emptyOffer=reportId=>({reportId:reportId||'',provider:'CARTV',amount:'',taxBasis:'unknown',date:today(),validUntil:'',reference:'',note:''});
 const templates=['MwSt.-Überweisungsaufforderung','Honorarvereinbarung','Gutachtenauftrag','Abtretungserklärung','Anschreiben Versicherung','Vollmacht','Freies Dokument'];
 const textTemplates={
  'MwSt.-Überweisungsaufforderung':'Sehr geehrte Damen und Herren,\n\nbitte prüfen Sie den noch offenen Umsatzsteueranteil unserer Rechnung und überweisen Sie den nach Ihrer Prüfung geschuldeten Betrag auf das angegebene Konto.\n\nRechnungsnummer: [ergänzen]\nOffener Betrag: [ergänzen]\nIBAN: [ergänzen]',
@@ -48,6 +48,7 @@ export default function Office({reports,vehicles,initialReportId,onApplyOffer,on
  const [reportId,setReportId]=useState(initialReportId||''),[mode,setMode]=useState(()=>reports.find(r=>r.id===initialReportId)?.billingMode||''),[basis,setBasis]=useState(()=>reports.find(r=>r.id===initialReportId)?.billingBasis||''),[baseFee,setBaseFee]=useState(''),[feeSource,setFeeSource]=useState('');
  const [form,setForm]=useState(invoiceForm),[selected,setSelected]=useState('');
  const [payment,setPayment]=useState({amount:'',date:today(),note:''});
+ const [vatRequest,setVatRequest]=useState({invoiceId:'',amount:''});
  const [reminder,setReminder]=useState({stage:'Zahlungserinnerung',deadline:plusDays(7),fee:'0'});
  const [offer,setOffer]=useState(()=>emptyOffer(initialReportId));
  const [doc,setDoc]=useState({title:templates[0],recipient:'',address:'',text:textTemplates[templates[0]],reportId:initialReportId||''});
@@ -105,7 +106,7 @@ export default function Office({reports,vehicles,initialReportId,onApplyOffer,on
  }
  async function saveInvoice(){let created;const next=await save(old=>{const result=finalizeInvoiceDraft(old,form,draftId);created=result.invoice;return result.office;});if(next){setInvoicePending(false);setDraftId('');setSelected(created.id);setInvoiceFilter('Alle');setInvoiceQuery('');setPayment({amount:'',date:today(),note:''});setTab('invoices');}}
  function issue(){if(form.reportId&&ledger.invoices.some(x=>x.reportId===form.reportId)){Alert.alert('Weitere Rechnung zu diesem Gutachten?','Zu diesem Vorgang gibt es bereits eine Testrechnung. Bitte prüfe, ob eine zusätzliche Abrechnung beabsichtigt ist.',[{text:'Abbrechen',style:'cancel'},{text:'Weitere Testrechnung speichern',onPress:saveInvoice}]);}else saveInvoice();}
- async function addPayment(){const next=await save(old=>({...old,invoices:old.invoices.map(x=>x.id===selected?recordPayment(x,payment):x)}));if(next)setPayment({amount:'',date:today(),note:''});}
+ async function addPayment(){const next=await save(old=>({...old,invoices:old.invoices.map(x=>x.id===selected?recordPayment(x,payment):x)}));if(next){setPayment({amount:'',date:today(),note:''});setVatRequest({invoiceId:'',amount:''});}}
  async function addReminder(){let saved;const next=await save(old=>({...old,invoices:old.invoices.map(x=>{if(x.id!==selected)return x;saved=reminderDraft(x,today(),reminder.stage,reminder.deadline,reminder.fee);return {...x,reminders:[...x.reminders,saved]};})}));if(next)Alert.alert('Entwurf gespeichert','Die Mahnung wurde nicht versendet.');}
  if(!ledger)return <View>{error?<><Hint>{error}</Hint><Btn title="Erneut laden" onPress={load}/></>:<ActivityIndicator color="#8BE0CD"/>}</View>;
  const all=ledger.invoices, visibleInvoices=filterInvoices(all,invoiceQuery,invoiceFilter), open=all.reduce((a,x)=>a+outstanding(x),0), paidTotal=all.reduce((a,x)=>a+paid(x),0), overdue=all.filter(x=>status(x)==='Überfällig');
@@ -116,7 +117,18 @@ export default function Office({reports,vehicles,initialReportId,onApplyOffer,on
  }
  const updateLine=(i,key,value)=>setForm(old=>({...old,items:old.items.map((row,j)=>i===j?{...row,[key]:value}:row)}));
  const setDocReport=id=>{const r=reports.find(x=>x.id===id);setDoc(old=>({...old,reportId:id,recipient:r?.claimant||'',address:r?.claimantAddress||''}));};
- const chooseTemplate=title=>setDoc(old=>({...old,title,text:textTemplates[title]}));
+ const chooseTemplate=title=>{
+  const apply=()=>setDoc(old=>({...old,title,text:textTemplates[title],invoiceLink:null}));
+  if(doc.invoiceLink)Alert.alert('Vorlage wechseln?','Der Rechnungsbezug und der bisherige Dokumenttext werden entfernt. Gespeicherte Dokumente bleiben erhalten.',[{text:'Abbrechen',style:'cancel'},{text:'Vorlage wechseln',onPress:apply}]);else apply();
+ };
+ function buildVatDocument(){
+  attempt(()=>{
+   const draft=prepareVatDocument(activeInvoice,vatRequest.invoiceId===activeInvoice?.id?vatRequest.amount:'');
+   Alert.alert('MwSt.-Anforderung vorbereiten?','Empfänger und Anschrift werden aus der Rechnung vorgeschlagen. Bitte prüfen, welches Unternehmen tatsächlich zahlen soll. Der eingegebene Steueranteil muss gesondert geprüft sein; kein automatischer Versand. Der aktuelle ungespeicherte Dokumenttext wird ersetzt.',[{text:'Abbrechen',style:'cancel'},{text:'Entwurf vorbereiten',onPress:()=>{setDoc(draft);setTab('docs');}}]);
+  });
+ }
+ const offerGroups=compareOffers(ledger.offers,offer.reportId);
+ const docProblem=documentLinkProblem(ledger,doc);
  return <View>
   <Text style={s.heading}>Büro</Text>
   <Hint>Lokale Beta · Nur fiktive Testdaten. Kein Versand, keine Live-Schnittstellen und keine produktionsreife Buchhaltung. Speichere Rechnungsentwürfe vor dem Verlassen des Büros.</Hint>
@@ -230,6 +242,13 @@ export default function Office({reports,vehicles,initialReportId,onApplyOffer,on
       {activeInvoice.items.map((x,i)=><Summary key={i} label={x.label+' × '+x.quantity} value={euro(x.total)}/>)}
       <Summary label="Rechnungsbetrag brutto" value={euro(activeInvoice.gross)}/><Summary label="Bezahlt" value={euro(paid(activeInvoice))}/><Summary label="Offen" value={euro(outstanding(activeInvoice))}/>
       <Btn title="Rechnungs-PDF (Test) teilen" disabled={busy} onPress={()=>run(()=>sharePdf(invoiceHtml(activeInvoice)))}/>
+      {activeInvoice.tax>0&&outstanding(activeInvoice)>0&&<>
+        <Text style={s.subtitle}>MwSt.-Überweisungsaufforderung</Text>
+        <Summary label="Ausgewiesene Umsatzsteuer" value={euro(activeInvoice.tax)}/>
+        <Hint>Der offene Gesamtbetrag ist nicht automatisch der offene Steueranteil. Bitte den tatsächlich noch offenen, vom Empfänger zu tragenden Anteil prüfen und selbst eintragen.</Hint>
+        <Field label="Geprüfter offener Umsatzsteueranteil (€)" numeric disabled={busy} value={vatRequest.invoiceId===activeInvoice.id?vatRequest.amount:''} onChangeText={value=>setVatRequest({invoiceId:activeInvoice.id,amount:value})}/>
+        <Btn title="MwSt.-Aufforderung vorbereiten" disabled={busy||vatRequest.invoiceId!==activeInvoice.id||!vatRequest.amount.trim()} onPress={buildVatDocument}/>
+      </>}
       <Text style={s.subtitle}>Zahlungseingänge</Text>
       {activeInvoice.payments.map(p=><Summary key={p.id} label={p.date+(p.note?' · '+p.note:'')} value={euro(p.amount)}/>)}
       {outstanding(activeInvoice)>0&&<>
@@ -257,29 +276,44 @@ export default function Office({reports,vehicles,initialReportId,onApplyOffer,on
     <Choice choices={PROVIDERS} value={offer.provider} disabled={busy} onChange={v=>change(setOffer,'provider',v)}/>
     {!!PROVIDERS.find(x=>x.id===offer.provider)?.url&&<Btn title="Anbieterportal öffnen" onPress={()=>openLink(PROVIDERS.find(x=>x.id===offer.provider).url)}/>}
     <Field label={PROVIDERS.find(x=>x.id===offer.provider)?.kind+' (€)'} numeric disabled={busy} value={offer.amount} onChangeText={v=>change(setOffer,'amount',v)}/>
+    <Text style={s.label}>Steuerbasis laut Angebot</Text>
+    <Choice choices={OFFER_TAX_BASES} value={offer.taxBasis} disabled={busy} onChange={v=>change(setOffer,'taxBasis',v)}/>
     <Field label="Angebotsdatum (TT.MM.JJJJ)" disabled={busy} value={offer.date} onChangeText={v=>change(setOffer,'date',v)}/>
     <Field label="Gültig bis (optional, TT.MM.JJJJ)" disabled={busy} value={offer.validUntil} onChangeText={v=>change(setOffer,'validUntil',v)}/>
     <Field label="Angebotsnummer / Anbieterreferenz" disabled={busy} value={offer.reference} onChangeText={v=>change(setOffer,'reference',v)}/>
-    <Field label="Notiz (z. B. brutto/netto, Region, Bedingungen)" multi disabled={busy} value={offer.note} onChangeText={v=>change(setOffer,'note',v)}/>
+    <Field label="Notiz (z. B. Region, Abholung, Bedingungen)" multi disabled={busy} value={offer.note} onChangeText={v=>change(setOffer,'note',v)}/>
     <Btn primary title="Angebot speichern" disabled={busy||!offer.reportId} onPress={async()=>{if(await save(old=>({...old,offers:[createOffer(offer),...old.offers]})))setOffer({...emptyOffer(offer.reportId),provider:offer.provider});}}/>
    </Panel>
-   {ledger.offers.filter(x=>x.reportId===offer.reportId).map(x=><Panel key={x.id} title={x.provider+' · '+x.kind}>
-     <Summary label={x.reference} value={euro(x.amount)}/><Hint>{x.date}{x.validUntil?' · gültig bis '+x.validUntil:''} · {x.note}</Hint>
-     <Btn title={x.kind+' ins Gutachten übernehmen'} disabled={busy||!!x.validUntil&&parseGermanDate(x.validUntil)<parseGermanDate(today())} onPress={()=>Alert.alert('Wert übernehmen?','Der bisherige '+x.kind+' wird ersetzt. Angebot, Steuerbasis und fachliche Eignung vorher prüfen.',[{text:'Abbrechen',style:'cancel'},{text:'Übernehmen',onPress:()=>run(async()=>{if(!await onApplyOffer(x))throw Error('Gutachten konnte nicht aktualisiert werden.');Alert.alert('Wert im Gutachten gespeichert');})}])}/>
+   {!!offerGroups.length&&<Hint>Nur aktuell gültige Angebote derselben Wertart mit gleicher bestätigter Steuerbasis werden betragsmäßig verglichen. Der höchste Betrag ist keine automatische Empfehlung; Bedingungen und fachliche Eignung prüfen.</Hint>}
+   {offerGroups.map(group=><Panel key={group.kind+'-'+group.basis} title={group.kind+' · '+group.label}>
+     {group.highest!==null&&<Summary label={'Höchster erfasster gültiger Betrag ('+group.comparedCount+')'} value={euro(group.highest)}/>}
+     {group.offers.map(x=>{
+      const availability=offerAvailability(x),problem=offerImportProblem(x);
+      return <View key={x.id} style={s.line}>
+        <Text style={s.subtitle}>{x.provider} · {x.reference}</Text>
+        <Summary label={offerTaxLabel(x)+' · '+availability} value={euro(x.amount)}/>
+        <Hint>{x.date}{x.validUntil?' · gültig bis '+x.validUntil:''}{x.note?' · '+x.note:''}</Hint>
+        {!!problem&&<Hint>{problem}</Hint>}
+        {group.basis==='unknown'&&<Choice choices={[{id:'gross',label:'Brutto bestätigen'},{id:'net',label:'Netto bestätigen'}]} value="" disabled={busy} onChange={basis=>Alert.alert('Steuerbasis bestätigen?','Nur übernehmen, wenn diese Steuerbasis aus dem Originalangebot eindeutig hervorgeht. Ein bereits im Gutachten gespeicherter Wert wird nicht automatisch geändert.',[{text:'Abbrechen',style:'cancel'},{text:'Bestätigen',onPress:()=>save(old=>confirmOfferTaxBasis(old,x.id,basis))}])}/>}
+        <Btn title={x.kind+' ins Gutachten übernehmen'} disabled={busy||!!problem} onPress={()=>Alert.alert('Wert übernehmen?','Der bisherige '+x.kind+' wird ersetzt. '+offerTaxLabel(x)+' · '+euro(x.amount)+'. '+(availability==='Gültigkeit offen'?'Gültigkeit nicht dokumentiert: bitte aktuell bestätigen. ':'')+'Bedingungen und fachliche Eignung prüfen.',[{text:'Abbrechen',style:'cancel'},{text:'Übernehmen',onPress:()=>run(async()=>{if(!await onApplyOffer(x))throw Error('Gutachten konnte nicht aktualisiert werden.');Alert.alert('Wert im Gutachten gespeichert');})}])}/>
+      </View>;
+     })}
    </Panel>)}
   </>}
   {tab==='docs'&&<>
     <Panel title="Zusatzdokument erstellen">
-      <ReportChoice reports={reports} value={doc.reportId} disabled={busy} onChange={setDocReport} allowEmpty/>
+      {!!doc.invoiceLink&&<Hint>Rechnungsbezug: {doc.invoiceLink.number} · vorgeschlagener geprüfter Steueranteil {euro(doc.invoiceLink.requested)}. Bei Änderung der Rechnung oder des Zahlungsstands bitte neu vorbereiten.</Hint>}
+      <ReportChoice reports={reports} value={doc.reportId} disabled={busy||!!doc.invoiceLink} onChange={setDocReport} allowEmpty/>
       <Choice choices={templates.map(id=>({id,label:id}))} value={doc.title} disabled={busy} onChange={chooseTemplate}/>
       <Field label="Dokumenttitel" disabled={busy} value={doc.title} onChangeText={v=>change(setDoc,'title',v)}/>
       <Field label="Empfänger / Name" disabled={busy} value={doc.recipient} onChangeText={v=>change(setDoc,'recipient',v)}/>
       <Field label="Empfängeranschrift" multi disabled={busy} value={doc.address} onChangeText={v=>change(setDoc,'address',v)}/>
       <Field label="Dokumenttext" multi disabled={busy} value={doc.text} onChangeText={v=>change(setDoc,'text',v)}/>
       <Hint>Bearbeitbare Muster, nicht juristisch freigegeben. Platzhalter vor Verwendung ersetzen.</Hint>
-      <Btn primary title="Dokumententwurf speichern" disabled={busy} onPress={async()=>{if(await save(old=>({...old,documents:[{...saveDocument(doc),issuer:{...old.profile}},...old.documents]})))Alert.alert('Dokumententwurf gespeichert');}}/>
+      {!!docProblem&&<Hint>{docProblem}</Hint>}
+      <Btn primary title="Dokumententwurf speichern" disabled={busy||!!docProblem} onPress={async()=>{if(await save(old=>({...old,documents:[{issuer:{...old.profile},...saveDocument(doc,old)},...old.documents]})))Alert.alert('Dokumententwurf gespeichert');}}/>
     </Panel>
-    {ledger.documents.map(x=><Panel key={x.id} title={x.title}><Hint>{x.recipient} · {x.date}</Hint><Btn title="Entwurf als PDF teilen" disabled={busy} onPress={()=>run(()=>sharePdf(extraHtml(x,x.issuer||ledger.profile)))}/></Panel>)}
+    {ledger.documents.map(x=>{const problem=documentLinkProblem(ledger,x);return <Panel key={x.id} title={x.title}><Hint>{x.recipient} · {x.date}{x.invoiceLink?' · '+x.invoiceLink.number:''}</Hint>{!!problem&&<Hint>{problem}</Hint>}<Btn title="Entwurf als PDF teilen" disabled={busy||!!problem} onPress={()=>run(()=>{const issue=documentLinkProblem(ref.current,x);if(issue)throw Error(issue);return sharePdf(extraHtml(x,x.issuer||ledger.profile));})}/></Panel>;})}
   </>}
  </View>;
 }

@@ -29,7 +29,12 @@ const euro=cents=>(Number(cents)/100).toLocaleString('de-DE',{style:'currency',c
 const amount=cents=>(Number(cents)/100).toFixed(2).replace('.',',');
 function feeBasis(report,mode){
  if(mode!=='total'&&mode!=='repair')throw Error('Bitte Reparatur- oder Totalschaden auswählen.');
- if(mode==='total')return money(report?.replacementValue);
+ if(mode==='total'){
+  // Imported WBW must be confirmed gross before automatic fee calculation.
+  // Manual report values remain subject to the existing review requirement.
+  if(report?.replacementValueSource&&report.replacementValueSource.taxBasis!=='gross')throw Error('Der übernommene Wiederbeschaffungswert ist nicht als brutto bestätigt. Bitte geprüfte Brutto-Bemessungsgrundlage eintragen.');
+  return money(report?.replacementValue);
+ }
  return money(report?.repairCost)+money(report?.depreciation,{optional:true});
 }
 function parseTable(text){
@@ -222,18 +227,78 @@ function reminderDraft(invoice,date,stage,deadline,fee='0'){
  if(!['Zahlungserinnerung','1. Mahnung','2. Mahnung','3. Mahnung'].includes(stage))throw Error('Unbekannte Mahnstufe.');
  return {id:id(),date,stage,deadline,fee:money(fee,{optional:true}),balance:outstanding(invoice)};
 }
+const OFFER_TAX_BASES=[{id:'gross',label:'Brutto'},{id:'net',label:'Netto'},{id:'unknown',label:'Nicht eindeutig'}];
+const offerTaxBasis=offer=>OFFER_TAX_BASES.some(b=>b.id===offer?.taxBasis)?offer.taxBasis:'unknown';
+const offerTaxLabel=offer=>OFFER_TAX_BASES.find(b=>b.id===offerTaxBasis(offer)).label;
+function offerAvailability(offer,today=formatGermanDate(new Date())){
+ try{
+  const current=dateKey(today),start=dateKey(offer.date);
+  const end=offer.validUntil?dateKey(offer.validUntil):null;
+  if(end!==null&&end<start)return 'Ungültige Datumsangaben';
+  if(start>current)return 'Zukünftig';
+  if(end===null)return 'Gültigkeit offen';
+  return end<current?'Abgelaufen':'Gültig';
+ }catch{return 'Ungültige Datumsangaben';}
+}
+function offerImportProblem(offer,today=formatGermanDate(new Date())){
+ const availability=offerAvailability(offer,today);
+ if(!['Gültig','Gültigkeit offen'].includes(availability))return 'Wert nicht übernehmen: '+availability+'.';
+ if(!Number.isSafeInteger(offer.amount)||offer.amount<=0)return 'Angebotsbetrag nicht gültig.';
+ if(offerTaxBasis(offer)==='unknown')return 'Steuerbasis nicht eindeutig. Bitte anhand des Originalangebots bestätigen.';
+ return '';
+}
+function confirmOfferTaxBasis(office,offerId,basis){
+ const offer=office.offers.find(o=>o.id===offerId);
+ if(!offer||offerTaxBasis(offer)!=='unknown'||!['gross','net'].includes(basis))throw Error('Steuerbasis nicht bestätigbar.');
+ return {...office,offers:office.offers.map(o=>o.id===offerId?{...o,taxBasis:basis}:o)};
+}
+// Never rank values across different kinds, unknown tax bases or uncertain validity.
+function compareOffers(offers,reportId,today=formatGermanDate(new Date())){
+ if(!reportId)return [];
+ const selected=offers.filter(o=>o.reportId===reportId),groups=[];
+ for(const kind of ['Restwert','Wiederbeschaffungswert']){
+  for(const {id:basis,label} of OFFER_TAX_BASES){
+   const entries=selected.filter(o=>o.kind===kind&&offerTaxBasis(o)===basis);
+   if(!entries.length)continue;
+   const eligible=entries.filter(o=>basis!=='unknown'&&offerAvailability(o,today)==='Gültig'&&Number.isSafeInteger(o.amount)&&o.amount>0).sort((a,b)=>b.amount-a.amount);
+   const other=entries.filter(o=>!eligible.includes(o));
+   groups.push({kind,basis,label,offers:[...eligible,...other],highest:eligible.length?eligible[0].amount:null,comparedCount:eligible.length});
+  }
+ }
+ return groups;
+}
 function createOffer(form){
  const provider=PROVIDERS.find(x=>x.id===form.provider);
  requireFields(form,['reportId','date','reference']);
  if(!provider)throw Error('Anbieter auswählen.');
  const value=money(form.amount);if(value<=0)throw Error('Bitte positiven Angebotspreis angeben.');
+ if(form.taxBasis&&!OFFER_TAX_BASES.some(b=>b.id===form.taxBasis))throw Error('Steuerbasis auswählen.');
  dateKey(form.date);
  if(form.validUntil&&dateKey(form.validUntil)<dateKey(form.date))throw Error('Gültigkeit liegt vor Angebotsdatum.');
- return {id:id(),reportId:form.reportId,provider:provider.id,kind:provider.kind,amount:value,date:form.date,validUntil:form.validUntil||'',reference:form.reference.trim(),note:String(form.note||'').trim()};
+ return {id:id(),reportId:form.reportId,provider:provider.id,kind:provider.kind,amount:value,taxBasis:offerTaxBasis(form),date:form.date,validUntil:form.validUntil||'',reference:form.reference.trim(),note:String(form.note||'').trim()};
 }
-function saveDocument(form){
+// An amount for the VAT request is never derived from total outstanding or
+// from tax alone. An office user must enter the reviewed outstanding tax share.
+function prepareVatDocument(invoice,reviewedAmount){
+ if(!invoice?.id||!Number.isSafeInteger(invoice.tax)||invoice.tax<=0||outstanding(invoice)<=0)throw Error('Nur für offene Rechnungen mit ausgewiesener Umsatzsteuer verfügbar.');
+ const requested=money(reviewedAmount),balance=outstanding(invoice);
+ if(requested<=0||requested>invoice.tax||requested>balance)throw Error('Geprüfter Umsatzsteueranteil muss positiv sein und darf weder ausgewiesene Umsatzsteuer noch offenen Gesamtbetrag überschreiten.');
+ const text=['Sehr geehrte Damen und Herren,','','bezogen auf die nachstehende Rechnung bitten wir Sie, den nach Ihrer Prüfung noch offenen und von Ihnen zu tragenden Umsatzsteueranteil zu überweisen.','','Rechnungsnummer: '+invoice.number,'Rechnungsdatum: '+invoice.issueDate,...(invoice.caseNumber?['Aktenzeichen: '+invoice.caseNumber]:[]),'Ausgewiesene Umsatzsteuer: '+euro(invoice.tax),'Erfasster angeforderter Umsatzsteueranteil: '+euro(requested),'IBAN: '+(invoice.issuer?.iban||'[IBAN ergänzen und prüfen]'),'','Bitte überprüfen Sie die Zuordnung und den Zahlungsstand. Sollte der Betrag bereits beglichen sein, betrachten Sie dieses Schreiben bitte als gegenstandslos.','','Mit freundlichen Grüßen'].join('\n');
+ return {title:'MwSt.-Überweisungsaufforderung',recipient:invoice.recipient,address:invoice.address,reportId:invoice.reportId||'',text,invoiceLink:{id:invoice.id,number:invoice.number,balance,tax:invoice.tax,requested}};
+}
+function linkedInvoice(office,doc){
+ if(!doc.invoiceLink)return null;
+ const link=doc.invoiceLink,invoice=office?.invoices?.find(i=>i.id===link.id);
+ if(!invoice||invoice.number!==link.number||(invoice.reportId||'')!==(doc.reportId||'')||outstanding(invoice)!==link.balance||invoice.tax!==link.tax||!Number.isSafeInteger(link.requested)||link.requested<=0||link.requested>invoice.tax||link.requested>outstanding(invoice))throw Error('Rechnungsstand hat sich geändert oder ist unbekannt. Bitte die MwSt.-Aufforderung erneut aus der Rechnung vorbereiten.');
+ return invoice;
+}
+function documentLinkProblem(office,doc){
+ try{linkedInvoice(office,doc);return '';}catch(e){return String(e.message||e);}
+}
+function saveDocument(form,office){
  requireFields(form,['title','recipient','text']);
- return {id:id(),title:form.title.trim(),recipient:form.recipient.trim(),address:String(form.address||'').trim(),text:form.text.trim(),reportId:form.reportId||'',date:formatGermanDate(new Date())};
+ const invoice=linkedInvoice(office,form);
+ return {id:id(),title:form.title.trim(),recipient:form.recipient.trim(),address:String(form.address||'').trim(),text:form.text.trim(),reportId:form.reportId||'',date:formatGermanDate(new Date()),...(invoice?{invoiceLink:{...form.invoiceLink},issuer:{...invoice.issuer}}:{})};
 }
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const newline=value=>esc(value).replace(/\r?\n/g,'<br>');
@@ -248,4 +313,4 @@ function reminderHtml(invoice,reminder){
  return documentHtml(reminder.stage,'<p>'+esc(invoice.recipient)+'<br>'+newline(invoice.address)+'</p><p>Datum: '+esc(reminder.date)+'</p><p>Bezug: Rechnung '+esc(invoice.number)+' vom '+esc(invoice.issueDate)+'. Nach unserem derzeitigen Stand ist ein Betrag von '+esc(euro(reminder.balance))+' offen. Bitte prüfen Sie den Zahlungseingang und überweisen Sie den noch offenen Betrag bis zum '+esc(reminder.deadline)+'.</p>'+(reminder.fee?'<p>Zusätzliche Mahnkosten (vor Verwendung zu prüfen): '+esc(euro(reminder.fee))+'</p>':'')+'<p>IBAN: '+esc(invoice.issuer.iban)+'</p><p>Wenn die Überweisung bereits erfolgt ist, betrachten Sie dieses Schreiben bitte als gegenstandslos.</p>',invoice.issuer);
 }
 const extraHtml=(doc,issuer)=>documentHtml(doc.title,'<p>'+esc(doc.recipient)+'<br>'+newline(doc.address)+'</p><p>'+esc(doc.date)+'</p><p>'+newline(doc.text)+'</p>',issuer);
-module.exports={INVOICE_FILTERS,filterInvoices,saveInvoiceDraft,removeInvoiceDraft,finalizeInvoiceDraft,PROVIDERS,FEE_SOURCES,EXPENSE_RATES,validateTableAuthorization,tableAttribution,normalizeExpenseRates,billablePhotoCount,expenseProposal,automaticInvoiceProposal,freshOffice,money,euro,amount,feeBasis,parseTable,suggestFee,lineItem,totals,nextInvoiceNumber,createInvoice,paid,outstanding,status,recordPayment,reminderDraft,createOffer,saveDocument,invoiceHtml,reminderHtml,extraHtml};
+module.exports={OFFER_TAX_BASES,offerTaxLabel,offerAvailability,offerImportProblem,confirmOfferTaxBasis,compareOffers,prepareVatDocument,documentLinkProblem,INVOICE_FILTERS,filterInvoices,saveInvoiceDraft,removeInvoiceDraft,finalizeInvoiceDraft,PROVIDERS,FEE_SOURCES,EXPENSE_RATES,validateTableAuthorization,tableAttribution,normalizeExpenseRates,billablePhotoCount,expenseProposal,automaticInvoiceProposal,freshOffice,money,euro,amount,feeBasis,parseTable,suggestFee,lineItem,totals,nextInvoiceNumber,createInvoice,paid,outstanding,status,recordPayment,reminderDraft,createOffer,saveDocument,invoiceHtml,reminderHtml,extraHtml};

@@ -33,3 +33,9 @@ test('failed write cleans only uncommitted photos and subsequent save can succee
  const save=createRecordWriter({getData:()=>data,preparePhotos:async()=>({photos:[{id:'new',path:'new'}],created:['new']}),write:async()=>{if(fail)throw Error('disk')},onCommit:next=>{data=next},unusedPhotoPaths:()=>['existing'],removePhotoFiles:async paths=>deleted.push(...paths)});
  await assert.rejects(save('reports',{id:'r',title:'new',photos:[]}));assert.equal(data.reports[0].title,'old');assert.deepEqual(deleted,['new']);fail=false;await save('reports',{id:'r',title:'new',photos:[]});assert.equal(data.reports[0].title,'new');assert.deepEqual(deleted,['new','existing']);
 });
+
+test('report PDF retains value source tax basis and does not invent a basis for older offers',()=>{
+ const html=reportHtml(draft({title:'AX-Test',replacementValue:'5000',replacementValueSource:{provider:'VALUEpilot',reference:'T',date:'01.12.2026',taxBasis:'net'},residualValue:'1000',residualValueSource:{provider:'CARTV',reference:'R'}}),null);
+ assert.match(html,/VALUEpilot · T · 01\.12\.2026 · Steuerbasis: Netto/);
+ assert.match(html,/CARTV · R · Steuerbasis: Nicht eindeutig/);
+});

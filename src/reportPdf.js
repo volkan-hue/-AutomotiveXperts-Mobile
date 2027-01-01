@@ -1,11 +1,12 @@
 const {zoneLabels}=require('./damageZones');
 const {categoryLabel}=require('./photoCategories');
 const {GROUPS,fieldLabel}=require('./vehicleFields');
+const {offerTaxLabel}=require('./officeLedger');
 const esc = value => String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const cell = value => String(value??'').trim()?esc(value):'Nicht erfasst';
 const rows=items=>items.map(([label,value])=>`<div class="row"><b>${esc(label)}</b><span>${cell(value)}</span></div>`).join('');
 const section=(title,items)=>`<section><h2>${esc(title)}</h2>${rows(items)}</section>`;
-const valueSource=x=>x?[x.provider,x.reference,x.date,x.validUntil?'gültig bis '+x.validUntil:'',x.note].filter(Boolean).join(' · '):'';
+const valueSource=x=>x?[x.provider,x.reference,x.date,x.validUntil?'gültig bis '+x.validUntil:'','Steuerbasis: '+offerTaxLabel(x),x.note].filter(Boolean).join(' · '):'';
 const money=value=>String(value??'').trim()?`${value} €`:'';
 function reportHtml(r,v,pictures=[],generatedAt='') {
   const zones=zoneLabels(r.damageZones);
