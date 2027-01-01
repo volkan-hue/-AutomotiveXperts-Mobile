@@ -313,4 +313,3 @@ function holderOnly(result,missingFrom){
   return Object.fromEntries(['suggestions','conflicts'].map(section=>[section,Object.fromEntries(Object.entries(result[section]||{}).filter(([k])=>HOLDER_KEYS.includes(k)&&(!missingFrom||needsHolderField(missingFrom,k))))]));
 }
 module.exports={parseVehicleDocument,parseVehicleDocumentDetailed,mergeRecognition,validateKba,validators,HOLDER_KEYS,needsHolderField,needsHolderFallback,holderOnly};
-

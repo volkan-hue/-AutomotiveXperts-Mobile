@@ -24,3 +24,25 @@ test('without manual edits competing OCR values remain separate choices',()=>{
  assert.deepEqual(review.conflicts.holderName,['Muster','Musterfrau']);
  assert.equal(review.suggestions.holderName,undefined);
 });
+
+test('technical-only close-up cannot alter existing holder proposals or conflicts',()=>{
+ const {scopedRecognition}=require('../src/scanReview');
+ const input=suggested({holderName:'Muster',holderAddress:'Testweg 3',make:'TEST'},{holderFirstNames:['Anna','Anja'],hsn:['0000','1234']});
+ assert.deepEqual(scopedRecognition(input,'technical'),suggested({make:'TEST'},{hsn:['0000','1234']}));
+ assert.deepEqual(scopedRecognition(input,'holder'),suggested({holderName:'Muster',holderAddress:'Testweg 3'},{holderFirstNames:['Anna','Anja']}));
+});
+test('checked selections preserve unresolved conflicts and detect invalid KBA/FIN edits',()=>{
+ const {scanSelection}=require('../src/scanReview');
+ assert.deepEqual(scanSelection(suggested({holderName:'  Muster ',holderFirstNames:'',mileage:'12',tsnFull:'abc01234'})),{values:{holderName:'Muster',tsnFull:'ABC01234',tsn:'ABC'},error:''});
+ assert.match(scanSelection(suggested({tsn:'DEF',tsnFull:'ABC01234'})).error,/passen/);
+ assert.match(scanSelection(suggested({vin:'123'})).error,/17/);
+ assert.match(scanSelection(suggested({tsnFull:'ABC01234'},{tsn:['ABC','DEF']})).error,/gemeinsam prüfen/);
+});
+test('replacing fields is recognized and old full code is safely cleared if TSN changes',()=>{
+ const {scanPatch,replacementKeys}=require('../src/scanReview');
+ const previous={holderName:'Alt',tsn:'AAA',tsnFull:'AAA01234',vin:'WVWZZZ1KZBW123456'};
+ const values={holderName:'Neu',tsn:'BBB'};
+ assert.deepEqual(scanPatch(previous,values),{...values,tsnFull:''});
+ assert.deepEqual(replacementKeys(previous,values),['holderName','tsn','tsnFull']);
+ assert.equal(scanPatch(previous,{tsn:'AAA'}).tsnFull,undefined);
+});

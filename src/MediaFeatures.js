@@ -8,7 +8,7 @@ let ocr;
 try { ocr = require('expo-text-extractor'); } catch { ocr = null; }
 import {parseVehicleDocumentDetailed,mergeRecognition,HOLDER_KEYS,needsHolderFallback,needsHolderField,holderOnly} from './vehicleDocument';
 import {GROUPS,FIELD_BY_KEY,fieldLabel,CORE_KEYS} from './vehicleFields';
-import {mergeScanReview,editScanField,unlockScanField} from './scanReview';
+import {mergeScanReview,editScanField,unlockScanField,scopedRecognition,scanSelection,replacementKeys} from './scanReview';
 let spatialOcr;
 try { spatialOcr=require('expo-modules-core').requireOptionalNativeModule('AxDocumentOcr'); } catch { spatialOcr=null; }
 import {PHOTO_GROUPS,PHOTO_CATEGORIES,getCategory,categoryLabel,photoMetadata,categorizePhoto,countCategory} from './photoCategories';
@@ -76,8 +76,9 @@ function useMediaTask(onActivity,disabled) {
   }
   return {working,run};
 }
-export function VehicleScan({onApply,disabled,onActivity}) {
+export function VehicleScan({onApply,disabled,onActivity,existing={}}) {
   const [review,setReview]=useState(null);
+  const [showMissing,setShowMissing]=useState(false);
   const {working,run}=useMediaTask(onActivity,disabled);
   const scan=(source,scope='all')=>run(async()=>{
     if(!spatialOcr&&!ocr?.isSupported) {Alert.alert('Texterkennung nicht verfügbar','Bitte trage die Daten manuell ein oder nutze den AutomotiveXperts-TestFlight-Build.'); return;}
@@ -100,14 +101,14 @@ export function VehicleScan({onApply,disabled,onActivity}) {
       // three holder fields and try the second local recognizer if needed.
       const spatialResult=mergeRecognition(passes);
       const hasTechnical=Object.keys(spatialResult.suggestions).filter(k=>!HOLDER_KEYS.includes(k)).length>=6;
-      if((!hasTechnical||needsHolderFallback(spatialResult))&&ocr?.isSupported) {
+      if((scope==='technical'||!hasTechnical||needsHolderFallback(spatialResult))&&ocr?.isSupported) {
         try {
           const fallback=parseVehicleDocumentDetailed(await ocr.extractTextFromImage(normalized.uri));
-          passes.push(hasTechnical?holderOnly(fallback,spatialResult):fallback);
+          passes.push(hasTechnical&&scope!=='technical'?holderOnly(fallback,spatialResult):fallback);
         } catch { if(!passes.length)throw new Error('OCR nicht verfügbar'); }
       }
       result=mergeRecognition(passes);
-      if(scope==='holder')result=holderOnly(result);
+      result=scopedRecognition(result,scope);
     } finally {
       for (const uri of [normalized?.uri,image.uri]) {
         if (uri && FS.cacheDirectory && uri.startsWith(FS.cacheDirectory)) {
@@ -117,13 +118,19 @@ export function VehicleScan({onApply,disabled,onActivity}) {
     }
     if(!Object.keys(result.suggestions).length&&!Object.keys(result.conflicts).length) {
       Alert.alert('Keine verlässlichen Daten erkannt',scope==='holder'?'Fotografiere die Felder C.1.1, C.1.2 und C.1.3 zusammen mit dem vollständigen Namen und der Anschrift.':'Fotografiere den Schein bei gutem Licht, flach und ohne Spiegelungen. Du kannst Halter- und Technikbereich auch einzeln fotografieren.');
-      if(scope==='holder')setReview(previous=>previous||{suggestions:{},conflicts:{}});
+      setReview(previous=>previous||{suggestions:{},conflicts:{},edits:{}});
       return;
     }
     setReview(previous=>mergeScanReview(previous,result));
   });
-  const selected=review?Object.fromEntries(Object.entries(review.suggestions).filter(([,v])=>String(v||'').trim())):{};
-  const missing=CORE_KEYS.filter(k=>!selected[k]);
+  const {values:selected,error:selectionError}=scanSelection(review);
+  const missing=CORE_KEYS.filter(k=>!selected[k]&&!existing[k]);
+  const replacements=replacementKeys(existing,selected);
+  function apply(){
+    const accept=()=>{onApply(selected);setReview(null);setShowMissing(false);};
+    if(replacements.length){Alert.alert('Vorhandene Angaben ersetzen?',replacements.map(k=>fieldLabel(FIELD_BY_KEY[k])).join(', ')+'. Nur die bestätigten Werte ändern sich. Alle übrigen Angaben bleiben erhalten.',[{text:'Abbrechen',style:'cancel'},{text:'Ersetzen',onPress:accept}]);}
+    else accept();
+  }
   const resolve=(key,value)=>setReview(previous=>editScanField(previous,key,value));
   return <View style={s.section}>
     <Text style={s.title}>Fahrzeugschein scannen</Text>
@@ -134,21 +141,27 @@ export function VehicleScan({onApply,disabled,onActivity}) {
       <Text style={s.hint}>Name oder Anschrift fehlt? Fotografiere C.1.1–C.1.3 als Nahaufnahme, inklusive Feldcodes und vollständiger Anschrift. Nur die Halterdaten werden ergänzt.</Text>
       <Action title="Halterbereich fotografieren" onPress={()=>scan('camera','holder')} disabled={disabled||working}/>
       <Action title="Halterbereich aus Galerie" onPress={()=>scan('gallery','holder')} disabled={disabled||working}/>
+      <Text style={s.hint}>Technische Felder separat ergänzen – die Halterdaten bleiben unverändert.</Text>
+      <Action title="Technikbereich fotografieren" onPress={()=>scan('camera','technical')} disabled={disabled||working}/>
+      <Action title="Technikbereich aus Galerie" onPress={()=>scan('gallery','technical')} disabled={disabled||working}/>
     </>
     {working&&<ActivityIndicator color="#fff" accessibilityLabel="Fahrzeugschein wird verarbeitet"/>}
-    {review&&<View style={s.preview}><Text style={s.title}>Erkannte Daten prüfen ({Object.keys(selected).length})</Text>
+    {review&&<View style={s.preview}><Text style={s.title}>Daten prüfen ({Object.keys(selected).length} zur Übernahme)</Text>
       <Text style={s.hint}>Vergleiche jeden Vorschlag mit dem Original. Du kannst Werte korrigieren oder leeren. Manuell bearbeitete Werte bleiben bei weiteren Scans erhalten. Leere und nicht erkannte Felder werden nicht überschrieben.</Text>
       {Object.keys(review.conflicts).length>0&&<Text style={s.limit}>Mehrdeutige Werte: Bitte den richtigen Wert auswählen oder später manuell eintragen.</Text>}
+      <Action title={showMissing?'Nur erkannte und bearbeitete Felder zeigen':'Alle Fahrzeugschein-Felder anzeigen / ergänzen'} disabled={disabled||working} onPress={()=>setShowMissing(v=>!v)}/>
       {GROUPS.map(group=>{
-        const fields=group.fields.filter(f=>HOLDER_KEYS.includes(f.key)||Object.prototype.hasOwnProperty.call(review.suggestions,f.key)||Object.prototype.hasOwnProperty.call(review.conflicts,f.key));
+        const fields=group.fields.filter(f=>f.code&&(showMissing||HOLDER_KEYS.includes(f.key)||Object.prototype.hasOwnProperty.call(review.suggestions,f.key)||Object.prototype.hasOwnProperty.call(review.conflicts,f.key)));
         if(!fields.length)return null;
         return <View key={group.title}><Text style={s.groupTitle}>{group.title}</Text>
           {fields.map(f=><View key={f.key} style={s.info}>
             <Text style={s.hint}>{fieldLabel(f)}</Text>
+            {!!existing[f.key]&&<Text style={s.hint}>Bereits eingetragen: {existing[f.key]}</Text>}
+            {replacements.includes(f.key)&&!!selected[f.key]&&<Action title="Bisherigen Wert beibehalten" disabled={disabled||working} onPress={()=>resolve(f.key,'')}/>}
             {review.conflicts[f.key]?.map(value=><Action key={value} title={value} disabled={disabled||working} onPress={()=>resolve(f.key,value)}/>)}
             <TextInput value={review.suggestions[f.key]||''} accessibilityLabel={fieldLabel(f)+' prüfen'} editable={!disabled&&!working}
               placeholder={review.conflicts[f.key]?'Korrekten Wert eingeben':HOLDER_KEYS.includes(f.key)?'Nicht erkannt – ergänzen oder erneut scannen':'Nicht übernehmen'} placeholderTextColor="#A2ACB8"
-              autoCapitalize={['vin','plate','tsn','tsnFull'].includes(f.key)?'characters':'sentences'} multiline={!!f.multiline}
+              autoCapitalize={['vin','plate','tsn','tsnFull'].includes(f.key)?'characters':'sentences'} keyboardType={f.keyboardType||'default'} multiline={!!f.multiline}
               style={s.scanInput} onChangeText={value=>resolve(f.key,value)}/>
             {Object.prototype.hasOwnProperty.call(review.edits||{},f.key)&&<Action title="Manuelle Korrektur lösen – erneut scannen" disabled={disabled||working} onPress={()=>setReview(previous=>unlockScanField(previous,f.key))}/>}
           </View>)}
@@ -156,8 +169,9 @@ export function VehicleScan({onApply,disabled,onActivity}) {
       })}
       {selected.holderAddress&&needsHolderField({suggestions:selected},'holderAddress')&&<Text style={s.limit}>Anschrift: PLZ und Ort nicht sicher erkannt. Bitte mit dem Original vergleichen oder den Halterbereich erneut scannen.</Text>}
       {!!missing.length&&<Text style={s.hint}>Noch nicht erkannt: {missing.map(k=>FIELD_BY_KEY[k].label).join(', ')}. Vornamen können bei Firmen fehlen. Weitere Felder findest du im Fahrzeugformular.</Text>}
-      <Action title="Geprüfte Daten übernehmen" primary disabled={disabled||working||!Object.keys(selected).length} onPress={()=>{onApply(selected);setReview(null);}}/>
-      <Action title="Vorschläge verwerfen" disabled={disabled||working} onPress={()=>setReview(null)}/>
+      {!!selectionError&&<Text style={s.limit}>{selectionError}</Text>}
+      <Action title="Geprüfte Daten übernehmen" primary disabled={disabled||working||!!selectionError||!Object.keys(selected).length} onPress={apply}/>
+      <Action title="Vorschläge verwerfen" disabled={disabled||working} onPress={()=>{setReview(null);setShowMissing(false);}}/>
     </View>}
     <Text style={s.hint}>Erkennung auf dem Gerät. Nicht erkannte oder nicht vorhandene Angaben bleiben leer oder unverändert; die Beta ist nur für Testdaten vorgesehen.</Text>
   </View>;
@@ -266,4 +280,3 @@ const s=StyleSheet.create({
   modalHeader:{paddingHorizontal:24,paddingTop:20,paddingBottom:4},
   modalContent:{paddingHorizontal:24,paddingBottom:24},
   section:{padding:16,borderRadius:14,backgroundColor:'#171D25',marginBottom:20},title:{color:'#fff',fontSize:18,fontWeight:'700',marginBottom:12},hint:{color:'#BFC9D6',fontSize:13,lineHeight:19,marginBottom:12},action:{borderWidth:1,borderColor:'#485466',paddingVertical:14,paddingHorizontal:12,borderRadius:10,marginBottom:10,alignItems:'center'},actionText:{color:'#fff',fontSize:15,fontWeight:'600',textAlign:'center'},primary:{backgroundColor:'#8BE0CD',borderColor:'#8BE0CD'},primaryText:{color:'#102B29',fontSize:15,fontWeight:'700',textAlign:'center'},disabled:{opacity:.5},preview:{marginTop:8,borderTopWidth:1,borderColor:'#485466',paddingTop:14},info:{paddingVertical:6},gallery:{flexDirection:'row',flexWrap:'wrap',gap:10,marginBottom:12},thumbnail:{width:'47%',backgroundColor:'#101318',borderRadius:9,overflow:'hidden'},image:{width:'100%',height:112},remove:{color:'#FFB6A8',fontSize:13,padding:8,textAlign:'center'},fullImage:{width:'100%',height:300,backgroundColor:'#101318',borderRadius:10,marginBottom:12}});
-
