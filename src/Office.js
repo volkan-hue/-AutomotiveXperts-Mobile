@@ -4,13 +4,13 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
 import {formatGermanDate,parseGermanDate} from './reportDates';
-import {PROVIDERS,FEE_SOURCES,freshOffice,money,euro,amount,feeBasis,parseTable,suggestFee,lineItem,totals,createInvoice,paid,outstanding,status,recordPayment,reminderDraft,createOffer,saveDocument,invoiceHtml,reminderHtml,extraHtml} from './officeLedger';
+import {PROVIDERS,FEE_SOURCES,EXPENSE_RATES,normalizeExpenseRates,expenseProposal,automaticInvoiceProposal,billablePhotoCount,freshOffice,money,euro,amount,feeBasis,parseTable,suggestFee,lineItem,totals,createInvoice,paid,outstanding,status,recordPayment,reminderDraft,createOffer,saveDocument,invoiceHtml,reminderHtml,extraHtml} from './officeLedger';
 
 const KEY='automotivexperts.local.office.v1';
 const today=()=>formatGermanDate(new Date());
 const plusDays=(n,from=new Date())=>{const d=new Date(from);d.setDate(d.getDate()+n);return formatGermanDate(d);};
 const emptyLine=(label='',unit='',quantity='1')=>({label,unit,quantity});
-const invoiceForm=()=>({reportId:'',caseNumber:'',recipient:'',address:'',serviceDate:today(),issueDate:today(),dueDate:plusDays(14),vat:'19',taxNote:'',items:[emptyLine('Gutachterhonorar')],feeSource:''});
+const invoiceForm=()=>({reportId:'',caseNumber:'',recipient:'',address:'',serviceDate:today(),issueDate:today(),dueDate:plusDays(14),vat:'19',taxNote:'',items:[emptyLine('Gutachterhonorar')],feeSource:'',expenseSource:''});
 const emptyOffer=reportId=>({reportId:reportId||'',provider:'CARTV',amount:'',date:today(),validUntil:'',reference:'',note:''});
 const templates=['MwSt.-Überweisungsaufforderung','Honorarvereinbarung','Gutachtenauftrag','Abtretungserklärung','Anschreiben Versicherung','Vollmacht','Freies Dokument'];
 const textTemplates={
@@ -43,7 +43,8 @@ export default function Office({reports,vehicles,initialReportId,onApplyOffer,on
  const [invoicePending,setInvoicePending]=useState(false);
  const [profile,setProfile]=useState(freshOffice().profile);
  const [source,setSource]=useState('own'),[tableText,setTableText]=useState(''),[tableVersion,setTableVersion]=useState('');
- const [reportId,setReportId]=useState(initialReportId||''),[mode,setMode]=useState('repair'),[basis,setBasis]=useState(''),[baseFee,setBaseFee]=useState(''),[feeSource,setFeeSource]=useState('');
+ const [expenseRates,setExpenseRates]=useState({}),[photoScope,setPhotoScope]=useState('report'),[expenseNotes,setExpenseNotes]=useState([]);
+ const [reportId,setReportId]=useState(initialReportId||''),[mode,setMode]=useState(()=>reports.find(r=>r.id===initialReportId)?.billingMode||''),[basis,setBasis]=useState(()=>reports.find(r=>r.id===initialReportId)?.billingBasis||''),[baseFee,setBaseFee]=useState(''),[feeSource,setFeeSource]=useState('');
  const [form,setForm]=useState(invoiceForm),[selected,setSelected]=useState('');
  const [payment,setPayment]=useState({amount:'',date:today(),note:''});
  const [reminder,setReminder]=useState({stage:'Zahlungserinnerung',deadline:plusDays(7),fee:'0'});
@@ -52,7 +53,7 @@ export default function Office({reports,vehicles,initialReportId,onApplyOffer,on
  const load=async()=>{setError('');try{
    const raw=await AsyncStorage.getItem(KEY);const next=raw?JSON.parse(raw):freshOffice();
    if(next?.version!==1||!next.profile||!next.tables||!Array.isArray(next.invoices)||!Array.isArray(next.offers)||!Array.isArray(next.documents))throw Error('Datenformat');
-   ref.current=next;setLedger(next);setProfile({...freshOffice().profile,...next.profile});setTableText(next.tables.own?.text||'');setTableVersion(next.tables.own?.version||'');
+   ref.current=next;setLedger(next);setProfile({...freshOffice().profile,...next.profile});const def=next.defaultFeeSource||'own';setSource(def);setTableText(next.tables[def]?.text||'');setTableVersion(next.tables[def]?.version||'');setExpenseRates(next.tables[def]?.expenseRates||{});setPhotoScope(next.tables[def]?.photoScope||'report');
  }catch{setError('Bürodaten konnten nicht geladen werden. Es werden keine bestehenden Daten überschrieben.');}};
  useEffect(()=>{load();},[]);
  async function save(change){
@@ -65,20 +66,29 @@ export default function Office({reports,vehicles,initialReportId,onApplyOffer,on
  function attempt(action){try{action();}catch(e){Alert.alert('Eingaben prüfen',String(e.message||e));}}
  const change=(setter,key,value)=>setter(old=>({...old,[key]:value}));
  const picked=reports.find(r=>r.id===reportId), activeInvoice=ledger?.invoices.find(x=>x.id===selected);
- function pickFee(id){setReportId(id);setBasis('');setBaseFee('');setFeeSource('');}
- function pickTable(id){setSource(id);setBasis('');setTableText(ledger.tables[id]?.text||'');setTableVersion(ledger.tables[id]?.version||'');setBaseFee('');setFeeSource('');}
- function deriveBasis(){attempt(()=>{if(!picked)throw Error('Gutachten auswählen.');if(source==='vks')throw Error('Für VKS bitte die maßgebliche Schadenhöhe einschließlich Umsatzsteuer gemäß deiner Tabelle manuell eintragen. Das Gutachten enthält keine verifizierten Brutto-Reparaturkosten.');setBasis(amount(feeBasis(picked,mode)));setBaseFee('');setFeeSource('');});}
- function calculate(){attempt(()=>{const table=ledger.tables[source];if(!table)throw Error('Zuerst eine Honorartabelle in den Büro-Einstellungen speichern. Alternativ Grundhonorar manuell erfassen.');const value=suggestFee(table.rows,money(basis));setBaseFee(amount(value));setFeeSource(FEE_SOURCES.find(x=>x.id===source).label+' · '+table.version+' · Schadenhöhe '+euro(money(basis)));});}
+ function pickFee(id){const r=reports.find(x=>x.id===id);setReportId(id);setMode(r?.billingMode||'');setBasis(r?.billingBasis||'');setBaseFee('');setFeeSource('');}
+ function pickTable(id){setSource(id);setBasis('');setTableText(ledger.tables[id]?.text||'');setTableVersion(ledger.tables[id]?.version||'');setExpenseRates(ledger.tables[id]?.expenseRates||{});setPhotoScope(ledger.tables[id]?.photoScope||'report');setBaseFee('');setFeeSource('');}
+ const reportVehicle=r=>vehicles.find(v=>v.id===r?.vehicleId);
+ function deriveBasis(){attempt(()=>{if(!picked)throw Error('Gutachten auswählen.');if(source==='vks')throw Error('Für VKS bitte die maßgebliche Schadenhöhe gemäß deiner Tabelle manuell eintragen. Das Gutachten enthält keine verifizierten Brutto-Reparaturkosten.');setBasis(amount(feeBasis(picked,mode)));setBaseFee('');setFeeSource('');});}
+ function calculate(){attempt(()=>{const proposal=automaticInvoiceProposal(ledger,picked,reportVehicle(picked),{source,mode,override:basis});setBasis(amount(proposal.basis));setBaseFee(amount(proposal.fee));setFeeSource(proposal.feeSource);});}
+ function invoiceFor(r,proposal){return {...invoiceForm(),reportId:r?.id||'',caseNumber:r?.title||'',recipient:r?.claimant||'',address:r?.claimantAddress||'',serviceDate:parseGermanDate(r?.inspectionDate)?r.inspectionDate:today(),items:proposal?.items||[emptyLine('Gutachterhonorar')],feeSource:proposal?.feeSource||'',expenseSource:proposal?.expenseSource||''};}
+ function prepareInvoice(r,proposal,notes=[]){setForm(invoiceFor(r,proposal));setExpenseNotes(proposal?.notes||notes);setSelected('');setInvoicePending(true);setTab('invoice');}
  function useReport(id){
+   if(id===form.reportId)return;
    const r=reports.find(x=>x.id===id);
-   setForm(old=>({...old,feeSource:id===old.reportId?old.feeSource:'',reportId:id,caseNumber:r?.title||'',recipient:r?.claimant||'',address:r?.claimantAddress||'',serviceDate:parseGermanDate(r?.inspectionDate)?r.inspectionDate:today()}));
+   const build=()=>{if(!r){prepareInvoice(null);return;}try{prepareInvoice(r,automaticInvoiceProposal(ledger,r,reportVehicle(r)));}catch(e){prepareInvoice(r,null,['Automatischer Vorschlag noch nicht möglich: '+String(e.message||e)]);}};
+   if(form.items.some(x=>x.unit.trim())||form.recipient.trim())Alert.alert('Rechnung neu vorbereiten?','Empfänger und Positionen werden für das neue Gutachten neu vorgeschlagen. Nicht gespeicherte Änderungen gehen verloren.',[{text:'Abbrechen',style:'cancel'},{text:'Übernehmen',onPress:build}]);else build();
  }
  function newInvoice(fromFee=false){
-   const r=fromFee?picked:null;
-   setForm({...invoiceForm(),reportId:r?.id||'',caseNumber:r?.title||'',recipient:r?.claimant||'',address:r?.claimantAddress||'',serviceDate:parseGermanDate(r?.inspectionDate)?r.inspectionDate:today(),items:[emptyLine('Gutachterhonorar',fromFee?baseFee:'')],feeSource:fromFee?(feeSource||'Manueller Honorarvorschlag'):''});setSelected('');setInvoicePending(true);setTab('invoice');
+   if(!fromFee){prepareInvoice(null);return;}
+   const r=picked;if(!r)throw Error('Gutachten auswählen.');
+   const table=ledger.tables[source];const expenses=expenseProposal(table,r,reportVehicle(r));
+   prepareInvoice(r,{items:[emptyLine('Gutachterhonorar',baseFee),...expenses.items],feeSource:feeSource||'Manueller Honorarvorschlag',expenseSource:table?FEE_SOURCES.find(x=>x.id===source).label+' · '+table.version:'',notes:expenses.notes});
  }
+ function autoInvoice(){attempt(()=>{const p=automaticInvoiceProposal(ledger,picked,reportVehicle(picked),{source,mode,override:basis});const apply=()=>prepareInvoice(picked,p);if(invoicePending&&form.items.some(x=>x.unit.trim()))Alert.alert('Rechnungsentwurf neu aufbauen?','Nicht gespeicherte Positionen werden durch den neuen Tabellen-Vorschlag ersetzt.',[{text:'Abbrechen',style:'cancel'},{text:'Neu aufbauen',onPress:apply}]);else apply();});}
  function holderAddress(){const r=reports.find(x=>x.id===form.reportId),v=vehicles.find(x=>x.id===r?.vehicleId);if(!v?.holderAddress)return;Alert.alert('Halteranschrift übernehmen?','Nur übernehmen, wenn der Fahrzeughalter tatsächlich der Rechnungsempfänger ist. Der Name wird nicht automatisch geändert.',[{text:'Abbrechen',style:'cancel'},{text:'Übernehmen',onPress:()=>change(setForm,'address',v.holderAddress)}]);}
- async function issue(){let created;const next=await save(old=>{created=createInvoice(old,form);return {...old,invoices:[created,...old.invoices]};});if(next){setInvoicePending(false);setSelected(created.id);setPayment({amount:'',date:today(),note:''});setTab('invoices');}}
+ async function saveInvoice(){let created;const next=await save(old=>{created=createInvoice(old,form);return {...old,invoices:[created,...old.invoices]};});if(next){setInvoicePending(false);setSelected(created.id);setPayment({amount:'',date:today(),note:''});setTab('invoices');}}
+ function issue(){if(form.reportId&&ledger.invoices.some(x=>x.reportId===form.reportId)){Alert.alert('Weitere Rechnung zu diesem Gutachten?','Zu diesem Vorgang gibt es bereits eine Testrechnung. Bitte prüfe, ob eine zusätzliche Abrechnung beabsichtigt ist.',[{text:'Abbrechen',style:'cancel'},{text:'Weitere Testrechnung speichern',onPress:saveInvoice}]);}else saveInvoice();}
  async function addPayment(){const next=await save(old=>({...old,invoices:old.invoices.map(x=>x.id===selected?recordPayment(x,payment):x)}));if(next)setPayment({amount:'',date:today(),note:''});}
  async function addReminder(){let saved;const next=await save(old=>({...old,invoices:old.invoices.map(x=>{if(x.id!==selected)return x;saved=reminderDraft(x,today(),reminder.stage,reminder.deadline,reminder.fee);return {...x,reminders:[...x.reminders,saved]};})}));if(next)Alert.alert('Entwurf gespeichert','Die Mahnung wurde nicht versendet.');}
  if(!ledger)return <View>{error?<><Hint>{error}</Hint><Btn title="Erneut laden" onPress={load}/></>:<ActivityIndicator color="#8BE0CD"/>}</View>;
@@ -112,21 +122,30 @@ export default function Office({reports,vehicles,initialReportId,onApplyOffer,on
       <Field label="Tabellenstand / Version / Korridor" value={tableVersion} disabled={busy} onChangeText={setTableVersion} placeholder="z. B. eigene Tabelle, Januar 2027"/>
       <Field label="Schadenhöhe bis (€); Grundhonorar netto (€)" multi disabled={busy} value={tableText} onChangeText={setTableText} placeholder={'1000;250\n2000;350\n5000;600'}/>
       <Hint>Je Zeile eine aufsteigende Grenze und ein Honorar, getrennt durch Semikolon. Platzhalter sind nur Formatbeispiele. Keine automatische Schätzung außerhalb der Tabelle.</Hint>
-      <Btn primary title="Honorartabelle speichern" disabled={busy} onPress={async()=>{if(await save(old=>{if(!tableVersion.trim())throw Error('Tabellenstand angeben.');return {...old,tables:{...old.tables,[source]:{text:tableText,rows:parseTable(tableText),version:tableVersion.trim()}}};})){setBaseFee('');setFeeSource('');Alert.alert('Honorartabelle gespeichert');}}}/>
+      <Text style={s.subtitle}>Automatische Nebenkosten · netto</Text>
+      <Hint>Nur vereinbarte Sätze eintragen. Leer = keine automatische Berechnung. Die tatsächlichen Mengen kommen aus dem Gutachten; Porto/Telefon ist nur bei hinterlegter Pauschale enthalten.</Hint>
+      {EXPENSE_RATES.map(rate=><Field key={rate.key} label={rate.label+' (€ '+rate.unit+')'} numeric disabled={busy} value={expenseRates[rate.key]||''} onChangeText={value=>change(setExpenseRates,rate.key,value)}/>)}
+      <Text style={s.label}>Fotos für Abrechnung</Text>
+      <Choice disabled={busy} value={photoScope} onChange={setPhotoScope} choices={[{id:'report',label:'Nur Gutachtenfotos'},{id:'all',label:'Auch zugeordnete Fahrzeugfotos'}]}/>
+      <Hint>Gespeicherte Standardtabelle: {FEE_SOURCES.find(x=>x.id===(ledger.defaultFeeSource||'own'))?.label}</Hint>
+      <Btn primary title="Honorartabelle und Nebenkosten speichern" disabled={busy} onPress={async()=>{if(await save(old=>{if(!tableVersion.trim())throw Error('Tabellenstand angeben.');return {...old,defaultFeeSource:Object.keys(old.tables).length?(old.defaultFeeSource||'own'):source,tables:{...old.tables,[source]:{text:tableText,rows:parseTable(tableText),version:tableVersion.trim(),expenseRates:normalizeExpenseRates(expenseRates),photoScope}}};})){setBaseFee('');setFeeSource('');Alert.alert('Honorartabelle gespeichert');}}}/>
+      <Btn title="Gespeicherte Tabelle als Standard festlegen" disabled={busy||!ledger.tables[source]} onPress={async()=>{if(await save(old=>({...old,defaultFeeSource:source})))Alert.alert('Standardtabelle gespeichert');}}/>
     </Panel>
   </>}
   {tab==='fee'&&<>
-   <Panel title="Honorarvorschlag">
+   <Panel title="Honorar und Rechnung aus Gutachten">
     <ReportChoice reports={reports} value={reportId} onChange={pickFee} disabled={busy}/>
     <Choice choices={[{id:'repair',label:'Reparaturschaden'},{id:'total',label:'Totalschaden'}]} value={mode} disabled={busy} onChange={v=>{setMode(v);setBasis('');setBaseFee('');setFeeSource('');}}/>
     <Hint>Reparaturschaden: Reparaturkosten netto plus Wertminderung. Totalschaden: geprüfter Wiederbeschaffungswert brutto. VKS: maßgeblichen Bruttowert gemäß Tabelle manuell eintragen; auch bei eigenen Tabellen die Berechnungsgrundlage prüfen.</Hint>
     <Btn title="Schadenhöhe aus Gutachten vorschlagen" disabled={!picked||busy||source==='vks'} onPress={deriveBasis}/>
-    <Field label="Maßgebliche Schadenhöhe (€)" numeric value={basis} disabled={busy} onChangeText={v=>{setBasis(v);setBaseFee('');setFeeSource('');}}/>
+    <Field label="Geprüfte Schadenhöhe (€) · optionaler Override" numeric value={basis} disabled={busy} onChangeText={v=>{setBasis(v);setBaseFee('');setFeeSource('');}}/>
     <Choice choices={FEE_SOURCES} value={source} onChange={pickTable} disabled={busy}/>
     <Hint>{ledger.tables[source]?'Gespeicherter Tabellenstand: '+ledger.tables[source].version:'Keine datenberechtigte Tabelle hinterlegt.'}</Hint>
     <Btn title="Honorartabelle bearbeiten" disabled={busy} onPress={()=>setTab('settings')}/>
     {!!FEE_SOURCES.find(x=>x.id===source)?.url&&<Btn title="Offiziellen Honorarrechner / Quelle öffnen" onPress={()=>openLink(FEE_SOURCES.find(x=>x.id===source).url)}/>}
-    <Btn primary title="Honorar vorschlagen" disabled={!ledger.tables[source]||busy} onPress={calculate}/>
+    {!!picked&&<Hint>{billablePhotoCount(picked,reportVehicle(picked),ledger.tables[source]?.photoScope)} zu berechnende Fotos gemäß Tabelleneinstellung. Fahrt-, Schreib-, Kopier- und Fremdleistungsmengen kommen aus den Abrechnungsdaten im Gutachten.</Hint>}
+    <Btn primary title="Rechnung automatisch aus Tabelle erstellen" disabled={!picked||!mode||!ledger.tables[source]||busy} onPress={autoInvoice}/>
+    <Btn title="Nur Grundhonorar vorschlagen" disabled={!picked||!mode||!ledger.tables[source]||busy} onPress={calculate}/>
     <Field label="Grundhonorar netto (€) · editierbar" numeric value={baseFee} disabled={busy} onChangeText={v=>{setBaseFee(v);setFeeSource('');}}/>
     {!!feeSource&&<Hint>{feeSource}</Hint>}
     <Btn primary title="Rechnung mit Honorar vorbereiten" disabled={!baseFee||busy} onPress={()=>attempt(()=>{if(money(baseFee)<=0)throw Error('Positives Grundhonorar erforderlich.');newInvoice(true);})}/>
@@ -139,13 +158,16 @@ export default function Office({reports,vehicles,initialReportId,onApplyOffer,on
     {['recipient','address','caseNumber','serviceDate','issueDate','dueDate'].map((key,i)=><Field key={key} label={['Empfänger (Name / Firma)','Vollständige Empfängeranschrift','Aktenzeichen','Leistungsdatum (TT.MM.JJJJ)','Rechnungsdatum (TT.MM.JJJJ)','Zahlungsfrist (TT.MM.JJJJ)'][i]} multi={key==='address'} disabled={busy} value={form[key]} onChangeText={v=>change(setForm,key,v)}/>)}
     <Btn title="Halteranschrift übernehmen (falls Empfänger)" disabled={!vehicles.find(v=>v.id===reports.find(r=>r.id===form.reportId)?.vehicleId)?.holderAddress||busy} onPress={holderAddress}/>
     {!!form.feeSource&&<Hint>Honorarbasis: {form.feeSource}</Hint>}
+    {!!form.expenseSource&&<Hint>Nebenkostensätze: {form.expenseSource}</Hint>}
+    {expenseNotes.map((note,i)=><Hint key={i}>{note}</Hint>)}
+    {!!form.reportId&&!form.feeSource&&<Btn title="Automatische Abrechnung vorbereiten" disabled={busy} onPress={()=>{pickFee(form.reportId);setTab('fee');}}/>}
     {form.items.map((row,i)=><View key={i} style={s.line}>
-     <Field label="Leistung" value={row.label} disabled={busy} onChangeText={v=>{updateLine(i,'label',v);if(i===0)change(setForm,'feeSource','');}}/>
-     <Field label="Menge" value={row.quantity} numeric disabled={busy} onChangeText={v=>{updateLine(i,'quantity',v);if(i===0)change(setForm,'feeSource','');}}/>
-     <Field label="Einzelpreis netto (€)" value={row.unit} numeric disabled={busy} onChangeText={v=>{updateLine(i,'unit',v);if(i===0)change(setForm,'feeSource','');}}/>
-     <Btn title="Position entfernen" disabled={form.items.length===1||busy} onPress={()=>setForm(old=>({...old,feeSource:i===0?'':old.feeSource,items:old.items.filter((_,j)=>i!==j)}))}/>
+     <Field label="Leistung" value={row.label} disabled={busy} onChangeText={v=>{updateLine(i,'label',v);if(i===0)change(setForm,'feeSource','');else change(setForm,'expenseSource','');}}/>
+     <Field label="Menge" value={row.quantity} numeric disabled={busy} onChangeText={v=>{updateLine(i,'quantity',v);if(i===0)change(setForm,'feeSource','');else change(setForm,'expenseSource','');}}/>
+     <Field label="Einzelpreis netto (€)" value={row.unit} numeric disabled={busy} onChangeText={v=>{updateLine(i,'unit',v);if(i===0)change(setForm,'feeSource','');else change(setForm,'expenseSource','');}}/>
+     <Btn title="Position entfernen" disabled={form.items.length===1||busy} onPress={()=>setForm(old=>({...old,feeSource:i===0?'':old.feeSource,expenseSource:i===0?old.expenseSource:'',items:old.items.filter((_,j)=>i!==j)}))}/>
     </View>)}
-    <Choice choices={['Fotokosten','Fahrtkosten','Schreibkosten','Porto/Telefon','Fremdleistung','Sonstige Leistung'].map(id=>({id,label:'+ '+id}))} value="" disabled={busy} onChange={label=>setForm(old=>({...old,items:[...old.items,emptyLine(label,'',label==='Fotokosten'&&reports.find(r=>r.id===form.reportId)?.photos?.length?String(reports.find(r=>r.id===form.reportId).photos.length):'1')]}))}/>
+    <Choice choices={['Fotokosten','Fahrtkosten','Schreibkosten','Kopierkosten','Porto/Telefon','Fremdleistung','Sonstige Leistung'].filter(label=>!form.items.some(row=>row.label===label)).map(id=>({id,label:'+ '+id}))} value="" disabled={busy} onChange={label=>setForm(old=>({...old,items:[...old.items,emptyLine(label,'',label==='Fotokosten'&&reports.find(r=>r.id===form.reportId)?.photos?.length?String(reports.find(r=>r.id===form.reportId).photos.length):'1')]}))}/>
     <Text style={s.label}>Umsatzsteuer (einheitlicher Satz)</Text>
     <Choice choices={['19','7','0'].map(id=>({id,label:id+' %'}))} value={form.vat} disabled={busy} onChange={v=>change(setForm,'vat',v)}/>
     <Field label="Steuerlicher Hinweis (bei 0 % erforderlich)" disabled={busy} value={form.taxNote} onChangeText={v=>change(setForm,'taxNote',v)}/>

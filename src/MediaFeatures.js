@@ -6,8 +6,9 @@ import {ImageManipulator, SaveFormat} from 'expo-image-manipulator';
 // The native OCR module is not present in Expo Go; keep manual entry functional there.
 let ocr;
 try { ocr = require('expo-text-extractor'); } catch { ocr = null; }
-import {parseVehicleDocumentDetailed,mergeRecognition,HOLDER_KEYS,needsHolderFallback,holderOnly} from './vehicleDocument';
+import {parseVehicleDocumentDetailed,mergeRecognition,HOLDER_KEYS,needsHolderFallback,needsHolderField,holderOnly} from './vehicleDocument';
 import {GROUPS,FIELD_BY_KEY,fieldLabel,CORE_KEYS} from './vehicleFields';
+import {mergeScanReview,editScanField,unlockScanField,scopedRecognition,scanSelection,replacementKeys} from './scanReview';
 let spatialOcr;
 try { spatialOcr=require('expo-modules-core').requireOptionalNativeModule('AxDocumentOcr'); } catch { spatialOcr=null; }
 import {PHOTO_GROUPS,PHOTO_CATEGORIES,getCategory,categoryLabel,photoMetadata,categorizePhoto,countCategory} from './photoCategories';
@@ -75,8 +76,9 @@ function useMediaTask(onActivity,disabled) {
   }
   return {working,run};
 }
-export function VehicleScan({onApply,disabled,onActivity}) {
+export function VehicleScan({onApply,disabled,onActivity,existing={}}) {
   const [review,setReview]=useState(null);
+  const [showMissing,setShowMissing]=useState(false);
   const {working,run}=useMediaTask(onActivity,disabled);
   const scan=(source,scope='all')=>run(async()=>{
     if(!spatialOcr&&!ocr?.isSupported) {Alert.alert('Texterkennung nicht verfügbar','Bitte trage die Daten manuell ein oder nutze den AutomotiveXperts-TestFlight-Build.'); return;}
@@ -99,14 +101,14 @@ export function VehicleScan({onApply,disabled,onActivity}) {
       // three holder fields and try the second local recognizer if needed.
       const spatialResult=mergeRecognition(passes);
       const hasTechnical=Object.keys(spatialResult.suggestions).filter(k=>!HOLDER_KEYS.includes(k)).length>=6;
-      if((!hasTechnical||needsHolderFallback(spatialResult))&&ocr?.isSupported) {
+      if((scope==='technical'||!hasTechnical||needsHolderFallback(spatialResult))&&ocr?.isSupported) {
         try {
           const fallback=parseVehicleDocumentDetailed(await ocr.extractTextFromImage(normalized.uri));
-          passes.push(hasTechnical?holderOnly(fallback,spatialResult):fallback);
+          passes.push(hasTechnical&&scope!=='technical'?holderOnly(fallback,spatialResult):fallback);
         } catch { if(!passes.length)throw new Error('OCR nicht verfügbar'); }
       }
       result=mergeRecognition(passes);
-      if(scope==='holder')result=holderOnly(result);
+      result=scopedRecognition(result,scope);
     } finally {
       for (const uri of [normalized?.uri,image.uri]) {
         if (uri && FS.cacheDirectory && uri.startsWith(FS.cacheDirectory)) {
@@ -116,49 +118,60 @@ export function VehicleScan({onApply,disabled,onActivity}) {
     }
     if(!Object.keys(result.suggestions).length&&!Object.keys(result.conflicts).length) {
       Alert.alert('Keine verlässlichen Daten erkannt',scope==='holder'?'Fotografiere die Felder C.1.1, C.1.2 und C.1.3 zusammen mit dem vollständigen Namen und der Anschrift.':'Fotografiere den Schein bei gutem Licht, flach und ohne Spiegelungen. Du kannst Halter- und Technikbereich auch einzeln fotografieren.');
-      if(scope==='holder')setReview(previous=>previous||{suggestions:{},conflicts:{}});
+      setReview(previous=>previous||{suggestions:{},conflicts:{},edits:{}});
       return;
     }
-    setReview(previous=>mergeRecognition(previous?[previous,result]:[result]));
+    setReview(previous=>mergeScanReview(previous,result));
   });
-  const selected=review?Object.fromEntries(Object.entries(review.suggestions).filter(([,v])=>String(v||'').trim())):{};
-  const missing=CORE_KEYS.filter(k=>!selected[k]);
-  const resolve=(key,value)=>setReview(previous=>{
-    if(!previous)return previous;
-    const conflicts={...previous.conflicts};delete conflicts[key];
-    return {suggestions:{...previous.suggestions,[key]:value},conflicts};
-  });
+  const {values:selected,error:selectionError}=scanSelection(review);
+  const missing=CORE_KEYS.filter(k=>!selected[k]&&!existing[k]);
+  const replacements=replacementKeys(existing,selected);
+  function apply(){
+    const accept=()=>{onApply(selected);setReview(null);setShowMissing(false);};
+    if(replacements.length){Alert.alert('Vorhandene Angaben ersetzen?',replacements.map(k=>fieldLabel(FIELD_BY_KEY[k])).join(', ')+'. Nur die bestätigten Werte ändern sich. Alle übrigen Angaben bleiben erhalten.',[{text:'Abbrechen',style:'cancel'},{text:'Ersetzen',onPress:accept}]);}
+    else accept();
+  }
+  const resolve=(key,value)=>setReview(previous=>editScanField(previous,key,value));
   return <View style={s.section}>
     <Text style={s.title}>Fahrzeugschein scannen</Text>
     <Text style={s.hint}>Schein vollständig auffalten, gut ausleuchten und gerade fotografieren. Bei kleinen Schriften Halterbereich und technische Hälfte einzeln scannen. Die Vorschläge werden bis zur Übernahme gesammelt. Sicherheitsabdeckung geschlossen lassen.</Text>
     <Action title={review?'Weiteren Bereich fotografieren':'Fahrzeugschein fotografieren'} primary onPress={()=>scan('camera')} disabled={disabled||working}/>
     <Action title={review?'Weiteres Bild aus Galerie':'Fahrzeugschein aus Galerie'} onPress={()=>scan('gallery')} disabled={disabled||working}/>
-    {(!review||needsHolderFallback(review))&&<>
+    <>
       <Text style={s.hint}>Name oder Anschrift fehlt? Fotografiere C.1.1–C.1.3 als Nahaufnahme, inklusive Feldcodes und vollständiger Anschrift. Nur die Halterdaten werden ergänzt.</Text>
       <Action title="Halterbereich fotografieren" onPress={()=>scan('camera','holder')} disabled={disabled||working}/>
       <Action title="Halterbereich aus Galerie" onPress={()=>scan('gallery','holder')} disabled={disabled||working}/>
-    </>}
+      <Text style={s.hint}>Technische Felder separat ergänzen – die Halterdaten bleiben unverändert.</Text>
+      <Action title="Technikbereich fotografieren" onPress={()=>scan('camera','technical')} disabled={disabled||working}/>
+      <Action title="Technikbereich aus Galerie" onPress={()=>scan('gallery','technical')} disabled={disabled||working}/>
+    </>
     {working&&<ActivityIndicator color="#fff" accessibilityLabel="Fahrzeugschein wird verarbeitet"/>}
-    {review&&<View style={s.preview}><Text style={s.title}>Erkannte Daten prüfen ({Object.keys(selected).length})</Text>
-      <Text style={s.hint}>Vergleiche jeden Vorschlag mit dem Original. Du kannst Werte korrigieren oder leeren. Leere und nicht erkannte Felder werden nicht überschrieben.</Text>
+    {review&&<View style={s.preview}><Text style={s.title}>Daten prüfen ({Object.keys(selected).length} zur Übernahme)</Text>
+      <Text style={s.hint}>Vergleiche jeden Vorschlag mit dem Original. Du kannst Werte korrigieren oder leeren. Manuell bearbeitete Werte bleiben bei weiteren Scans erhalten. Leere und nicht erkannte Felder werden nicht überschrieben.</Text>
       {Object.keys(review.conflicts).length>0&&<Text style={s.limit}>Mehrdeutige Werte: Bitte den richtigen Wert auswählen oder später manuell eintragen.</Text>}
+      <Action title={showMissing?'Nur erkannte und bearbeitete Felder zeigen':'Alle Fahrzeugschein-Felder anzeigen / ergänzen'} disabled={disabled||working} onPress={()=>setShowMissing(v=>!v)}/>
       {GROUPS.map(group=>{
-        const fields=group.fields.filter(f=>HOLDER_KEYS.includes(f.key)||Object.prototype.hasOwnProperty.call(review.suggestions,f.key)||Object.prototype.hasOwnProperty.call(review.conflicts,f.key));
+        const fields=group.fields.filter(f=>f.code&&(showMissing||HOLDER_KEYS.includes(f.key)||Object.prototype.hasOwnProperty.call(review.suggestions,f.key)||Object.prototype.hasOwnProperty.call(review.conflicts,f.key)));
         if(!fields.length)return null;
         return <View key={group.title}><Text style={s.groupTitle}>{group.title}</Text>
           {fields.map(f=><View key={f.key} style={s.info}>
             <Text style={s.hint}>{fieldLabel(f)}</Text>
+            {!!existing[f.key]&&<Text style={s.hint}>Bereits eingetragen: {existing[f.key]}</Text>}
+            {replacements.includes(f.key)&&!!selected[f.key]&&<Action title="Bisherigen Wert beibehalten" disabled={disabled||working} onPress={()=>resolve(f.key,'')}/>}
             {review.conflicts[f.key]?.map(value=><Action key={value} title={value} disabled={disabled||working} onPress={()=>resolve(f.key,value)}/>)}
             <TextInput value={review.suggestions[f.key]||''} accessibilityLabel={fieldLabel(f)+' prüfen'} editable={!disabled&&!working}
               placeholder={review.conflicts[f.key]?'Korrekten Wert eingeben':HOLDER_KEYS.includes(f.key)?'Nicht erkannt – ergänzen oder erneut scannen':'Nicht übernehmen'} placeholderTextColor="#A2ACB8"
-              autoCapitalize={['vin','plate','tsn','tsnFull'].includes(f.key)?'characters':'sentences'} multiline={!!f.multiline}
+              autoCapitalize={['vin','plate','tsn','tsnFull'].includes(f.key)?'characters':'sentences'} keyboardType={f.keyboardType||'default'} multiline={!!f.multiline}
               style={s.scanInput} onChangeText={value=>resolve(f.key,value)}/>
+            {Object.prototype.hasOwnProperty.call(review.edits||{},f.key)&&<Action title="Manuelle Korrektur lösen – erneut scannen" disabled={disabled||working} onPress={()=>setReview(previous=>unlockScanField(previous,f.key))}/>}
           </View>)}
         </View>;
       })}
+      {selected.holderAddress&&needsHolderField({suggestions:selected},'holderAddress')&&<Text style={s.limit}>Anschrift: PLZ und Ort nicht sicher erkannt. Bitte mit dem Original vergleichen oder den Halterbereich erneut scannen.</Text>}
       {!!missing.length&&<Text style={s.hint}>Noch nicht erkannt: {missing.map(k=>FIELD_BY_KEY[k].label).join(', ')}. Vornamen können bei Firmen fehlen. Weitere Felder findest du im Fahrzeugformular.</Text>}
-      <Action title="Geprüfte Daten übernehmen" primary disabled={disabled||working||!Object.keys(selected).length} onPress={()=>{onApply(selected);setReview(null);}}/>
-      <Action title="Vorschläge verwerfen" disabled={disabled||working} onPress={()=>setReview(null)}/>
+      {!!selectionError&&<Text style={s.limit}>{selectionError}</Text>}
+      <Action title="Geprüfte Daten übernehmen" primary disabled={disabled||working||!!selectionError||!Object.keys(selected).length} onPress={apply}/>
+      <Action title="Vorschläge verwerfen" disabled={disabled||working} onPress={()=>{setReview(null);setShowMissing(false);}}/>
     </View>}
     <Text style={s.hint}>Erkennung auf dem Gerät. Nicht erkannte oder nicht vorhandene Angaben bleiben leer oder unverändert; die Beta ist nur für Testdaten vorgesehen.</Text>
   </View>;

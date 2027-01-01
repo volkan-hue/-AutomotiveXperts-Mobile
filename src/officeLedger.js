@@ -11,7 +11,7 @@ const FEE_SOURCES=[
  {id:'bvsk',label:'BVSK · Honorarbefragung',url:'https://honorarrechner.bvsk.de/'},
  {id:'vks',label:'VKS · Honorarumfrage',url:'https://www.vks-24.de/honorartableau-honorarumfrage/'},
 ];
-const freshOffice=()=>({version:1,profile:{name:'',address:'',taxId:'',iban:'',email:''},tables:{},invoices:[],offers:[],documents:[]});
+const freshOffice=()=>({version:1,defaultFeeSource:'own',profile:{name:'',address:'',taxId:'',iban:'',email:''},tables:{},invoices:[],offers:[],documents:[]});
 const id=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,12);
 function money(value,{optional=false}={}){
  const raw=String(value??'').trim();
@@ -28,6 +28,7 @@ function money(value,{optional=false}={}){
 const euro=cents=>(Number(cents)/100).toLocaleString('de-DE',{style:'currency',currency:'EUR'});
 const amount=cents=>(Number(cents)/100).toFixed(2).replace('.',',');
 function feeBasis(report,mode){
+ if(mode!=='total'&&mode!=='repair')throw Error('Bitte Reparatur- oder Totalschaden auswählen.');
  if(mode==='total')return money(report?.replacementValue);
  return money(report?.repairCost)+money(report?.depreciation,{optional:true});
 }
@@ -62,6 +63,66 @@ function totals(items,vat){
  const tax=Math.round(net*vat/100);
  return {net,tax,gross:net+tax};
 }
+// Prices are configured by the office for the selected, authorized table.
+// A blank rate does not authorize or invent a cost. Quantities come only
+// from documented inputs, never from a damage amount or an estimated trip.
+const EXPENSE_RATES=[
+ {key:'photo',label:'Fotokosten',unit:'je Foto'},
+ {key:'travel',label:'Fahrtkosten',unit:'je tatsächlich gefahrenem km',quantity:'billingTravelKm'},
+ {key:'writing',label:'Schreibkosten',unit:'je dokumentierter Seite',quantity:'billingWritingPages',whole:true},
+ {key:'copies',label:'Kopierkosten',unit:'je dokumentierter Seite',quantity:'billingCopyPages',whole:true},
+ {key:'postage',label:'Porto/Telefon',unit:'Pauschale je Gutachten'},
+];
+function normalizeExpenseRates(raw={}){
+ const rates={};
+ for(const {key} of EXPENSE_RATES){const value=String(raw[key]??'').trim();if(value)rates[key]=amount(money(value));}
+ return rates;
+}
+function billablePhotoCount(report,vehicle,scope='report'){
+ const attachments=[...(Array.isArray(report?.photos)?report.photos:[]),...(scope==='all'&&Array.isArray(vehicle?.photos)?vehicle.photos:[])];
+ // The same photo can appear in both lists. Match stable path, URI or ID;
+ // never bill a second copy automatically just because it has another label.
+ const paths=new Set(),ids=new Set();let count=0;
+ for(const p of attachments){
+  const path=p?.path||p?.uri, id=p?.id;
+  if(!path&&!id)continue;
+  const duplicate=(path&&paths.has(path))||(id&&ids.has(id));
+  if(path)paths.add(path);if(id)ids.add(id);if(!duplicate)count++;
+ }
+ return count;
+}
+function expenseProposal(table,report,vehicle){
+ const items=[],notes=[];
+ const rates=normalizeExpenseRates(table?.expenseRates);
+ const photoCount=billablePhotoCount(report,vehicle,table?.photoScope);
+ for(const rate of EXPENSE_RATES){
+  const rawQty=rate.key==='photo'?String(photoCount):rate.key==='postage'?'1':String(report?.[rate.quantity]??'').trim();
+  const unit=rates[rate.key];
+  if(!rawQty){if(unit&&money(unit)>0)notes.push(rate.label+': Menge nicht erfasst; nicht berechnet.');continue;}
+  if(!/^\d+(?:[,.]\d{1,2})?$/.test(rawQty)||rate.whole&&!/^\d+$/.test(rawQty)||Number(rawQty.replace(',','.'))>100000)throw Error(rate.label+': tatsächliche Menge prüfen.');
+  const quantity=Number(rawQty.replace(',','.'));
+  if(!quantity)continue;
+  if(!unit){if(rate.key!=='postage')notes.push(rate.label+': kein Satz hinterlegt; nicht berechnet.');continue;}
+  if(!money(unit))continue;
+  const item={label:rate.label,quantity:rawQty,unit};lineItem(item.label,item.quantity,item.unit);items.push(item);
+ }
+ const external=String(report?.billingExternalCost??'').trim();
+ if(external&&money(external)>0)items.push({label:'Fremdleistungen (erfasst, netto)',quantity:'1',unit:amount(money(external))});
+ return {items,notes,photoCount};
+}
+function automaticInvoiceProposal(office,report,vehicle,{source=office.defaultFeeSource||'own',mode=report?.billingMode,override=report?.billingBasis}={}){
+ if(!report?.id)throw Error('Bitte ein gespeichertes Gutachten auswählen.');
+ const table=office.tables[source],label=FEE_SOURCES.find(x=>x.id===source)?.label;
+ if(!label||!table?.rows?.length||!table.version)throw Error('Zuerst eine Honorartabelle mit gültigem Tabellenstand hinterlegen.');
+ if(mode!=='repair'&&mode!=='total')throw Error('Bitte Reparatur- oder Totalschaden festlegen.');
+ const manual=String(override??'').trim();
+ if(source==='vks'&&!manual)throw Error('Für VKS bitte die maßgebliche geprüfte Schadenhöhe gemäß Tabelle eintragen.');
+ const basis=manual?money(manual):feeBasis(report,mode);
+ const fee=suggestFee(table.rows,basis);
+ const expenses=expenseProposal(table,report,vehicle);
+ return {basis,fee,items:[{label:'Gutachterhonorar',quantity:'1',unit:amount(fee)},...expenses.items],notes:expenses.notes,photoCount:expenses.photoCount,
+  feeSource:label+' · '+table.version+' · '+(mode==='total'?'Totalschaden':'Reparaturschaden')+' · '+euro(basis)+(manual?' · geprüfte manuelle Bemessungsgrundlage':' · aus Gutachten'),expenseSource:label+' · '+table.version};
+}
 function nextInvoiceNumber(invoices,date){
  const prefix='RE-'+date.getFullYear()+'-';
  const max=Math.max(0,...invoices.map(x=>typeof x.number==='string'&&x.number.startsWith(prefix)&&/^\d{1,9}$/.test(x.number.slice(prefix.length))?Number(x.number.slice(prefix.length)):0));
@@ -87,7 +148,7 @@ function createInvoice(office,form,now=new Date()){
  const items=form.items.map(r=>lineItem(r.label,r.quantity,r.unit));
  const sums=totals(items,vat);
  if(!items.length||sums.gross<=0)throw Error('Mindestens eine positive Rechnungsposition ist erforderlich.');
- return {id:id(),number:nextInvoiceNumber(office.invoices,issueDate),createdAt:now.toISOString(),reportId:form.reportId||'',caseNumber:form.caseNumber||'',recipient:form.recipient.trim(),address:form.address.trim(),issuer:{...office.profile},serviceDate:form.serviceDate,issueDate:form.issueDate,dueDate:form.dueDate,vat,taxNote:form.taxNote||'',items,...sums,payments:[],reminders:[],feeSource:form.feeSource||''};
+ return {id:id(),number:nextInvoiceNumber(office.invoices,issueDate),createdAt:now.toISOString(),reportId:form.reportId||'',caseNumber:form.caseNumber||'',recipient:form.recipient.trim(),address:form.address.trim(),issuer:{...office.profile},serviceDate:form.serviceDate,issueDate:form.issueDate,dueDate:form.dueDate,vat,taxNote:form.taxNote||'',items,...sums,payments:[],reminders:[],feeSource:form.feeSource||'',expenseSource:form.expenseSource||''};
 }
 const paid=invoice=>invoice.payments.reduce((sum,p)=>sum+p.amount,0);
 const outstanding=invoice=>invoice.gross-paid(invoice);
@@ -128,11 +189,11 @@ function documentHtml(title,body,issuer={}){
  return '<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><style>body{font-family:Arial,sans-serif;color:#14232e;font-size:12px;line-height:1.55}h1{font-size:23px;margin-top:30px}h2{font-size:15px}table{width:100%;border-collapse:collapse;margin:20px 0}td,th{padding:9px 5px;border-bottom:1px solid #ccc;text-align:left}td:last-child,th:last-child{text-align:right}.muted{color:#465865}.warn{border:1px solid #bd7500;color:#754800;padding:8px}.sum{font-weight:bold;font-size:15px}tr{page-break-inside:avoid}</style></head><body><p class="warn">AutomotiveXperts Beta · TESTDOKUMENT / ENTWURF · Nicht zur Abrechnung oder zum Versand im Echtbetrieb</p><p><strong>'+esc(issuer.name)+'</strong><br>'+newline(issuer.address)+'<br>'+esc(issuer.email)+'</p><h1>'+esc(title)+'</h1>'+body+'</body></html>';
 }
 function invoiceHtml(invoice){
- const body='<p>'+esc(invoice.recipient)+'<br>'+newline(invoice.address)+'</p><p>Rechnungsnummer: '+esc(invoice.number)+'<br>Rechnungsdatum: '+esc(invoice.issueDate)+'<br>Leistungsdatum: '+esc(invoice.serviceDate)+'<br>Aktenzeichen: '+esc(invoice.caseNumber||'—')+'<br>Steuernummer / USt-IdNr.: '+esc(invoice.issuer.taxId)+'</p><table><thead><tr><th>Leistung</th><th>Menge</th><th>Einzel netto</th><th>Gesamt netto</th></tr></thead><tbody>'+invoice.items.map(x=>'<tr><td>'+esc(x.label)+'</td><td>'+esc(x.quantity.toLocaleString('de-DE'))+'</td><td>'+esc(euro(x.unit))+'</td><td>'+esc(euro(x.total))+'</td></tr>').join('')+'</tbody></table><p>Netto: '+esc(euro(invoice.net))+'<br>Umsatzsteuer '+invoice.vat+' %: '+esc(euro(invoice.tax))+'</p><p class="sum">Gesamt: '+esc(euro(invoice.gross))+'</p><p>'+newline(invoice.taxNote)+'</p><p>Zahlungsfrist: '+esc(invoice.dueDate)+'<br>IBAN: '+esc(invoice.issuer.iban)+'</p>';
+ const body='<p>'+esc(invoice.recipient)+'<br>'+newline(invoice.address)+'</p><p>Rechnungsnummer: '+esc(invoice.number)+'<br>Rechnungsdatum: '+esc(invoice.issueDate)+'<br>Leistungsdatum: '+esc(invoice.serviceDate)+'<br>Aktenzeichen: '+esc(invoice.caseNumber||'—')+'<br>Steuernummer / USt-IdNr.: '+esc(invoice.issuer.taxId)+'</p><table><thead><tr><th>Leistung</th><th>Menge</th><th>Einzel netto</th><th>Gesamt netto</th></tr></thead><tbody>'+invoice.items.map(x=>'<tr><td>'+esc(x.label)+'</td><td>'+esc(x.quantity.toLocaleString('de-DE'))+'</td><td>'+esc(euro(x.unit))+'</td><td>'+esc(euro(x.total))+'</td></tr>').join('')+'</tbody></table>'+(invoice.feeSource?'<p>Honorarbasis: '+esc(invoice.feeSource)+'</p>':'')+(invoice.expenseSource?'<p>Nebenkostensätze: '+esc(invoice.expenseSource)+'</p>':'')+'<p>Netto: '+esc(euro(invoice.net))+'<br>Umsatzsteuer '+invoice.vat+' %: '+esc(euro(invoice.tax))+'</p><p class="sum">Gesamt: '+esc(euro(invoice.gross))+'</p><p>'+newline(invoice.taxNote)+'</p><p>Zahlungsfrist: '+esc(invoice.dueDate)+'<br>IBAN: '+esc(invoice.issuer.iban)+'</p>';
  return documentHtml('Rechnung '+invoice.number,body,invoice.issuer);
 }
 function reminderHtml(invoice,reminder){
  return documentHtml(reminder.stage,'<p>'+esc(invoice.recipient)+'<br>'+newline(invoice.address)+'</p><p>Datum: '+esc(reminder.date)+'</p><p>Bezug: Rechnung '+esc(invoice.number)+' vom '+esc(invoice.issueDate)+'. Nach unserem derzeitigen Stand ist ein Betrag von '+esc(euro(reminder.balance))+' offen. Bitte prüfen Sie den Zahlungseingang und überweisen Sie den noch offenen Betrag bis zum '+esc(reminder.deadline)+'.</p>'+(reminder.fee?'<p>Zusätzliche Mahnkosten (vor Verwendung zu prüfen): '+esc(euro(reminder.fee))+'</p>':'')+'<p>IBAN: '+esc(invoice.issuer.iban)+'</p><p>Wenn die Überweisung bereits erfolgt ist, betrachten Sie dieses Schreiben bitte als gegenstandslos.</p>',invoice.issuer);
 }
 const extraHtml=(doc,issuer)=>documentHtml(doc.title,'<p>'+esc(doc.recipient)+'<br>'+newline(doc.address)+'</p><p>'+esc(doc.date)+'</p><p>'+newline(doc.text)+'</p>',issuer);
-module.exports={PROVIDERS,FEE_SOURCES,freshOffice,money,euro,amount,feeBasis,parseTable,suggestFee,lineItem,totals,nextInvoiceNumber,createInvoice,paid,outstanding,status,recordPayment,reminderDraft,createOffer,saveDocument,invoiceHtml,reminderHtml,extraHtml};
+module.exports={PROVIDERS,FEE_SOURCES,EXPENSE_RATES,normalizeExpenseRates,billablePhotoCount,expenseProposal,automaticInvoiceProposal,freshOffice,money,euro,amount,feeBasis,parseTable,suggestFee,lineItem,totals,nextInvoiceNumber,createInvoice,paid,outstanding,status,recordPayment,reminderDraft,createOffer,saveDocument,invoiceHtml,reminderHtml,extraHtml};

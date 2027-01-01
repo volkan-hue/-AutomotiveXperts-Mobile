@@ -3,6 +3,7 @@ import { ActivityIndicator, Alert, AppState, KeyboardAvoidingView, Platform, Saf
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {PhotoSection, VehicleScan, preparePhotos, removePhotoFiles, unusedPhotoPaths} from './src/MediaFeatures';
 import {validateKba} from './src/vehicleDocument';
+import {scanPatch} from './src/scanReview';
 import {GROUPS,FIELDS,emptyVehicleFields,fieldLabel} from './src/vehicleFields';
 import {STEPS,TYPES,draft,progress,reviewIssues,filterReports,vehicleName,isReviewed} from './src/reportWorkflow';
 import CalendarField from './src/CalendarField';
@@ -215,9 +216,7 @@ export default function App() {
     ...(key==='tsn'&&v.tsnFull?.slice(0,3)!==String(value).toUpperCase()?{tsnFull:''}:{}),
     ...(key==='tsnFull'&&/^[A-Z0-9]{3,8}$/i.test(value)?{tsn:value.slice(0,3).toUpperCase()}:{}),
   }));
-  const applyVehicleScan=values=>setVehicle(v=>({...v,...values,
-    ...(values.tsn&&!values.tsnFull&&v.tsnFull?.slice(0,3)!==values.tsn?{tsnFull:''}:{}),
-  }));
+  const applyVehicleScan=values=>setVehicle(v=>({...v,...scanPatch(v,values)}));
   const vehicleEditor=f=>f.key==='firstRegistration'||f.kind==='date'
     ?<CalendarField key={f.key} label={fieldLabel(f)} value={vehicle[f.key]} disabled={locked} onChangeText={val=>setVehicleField(f.key,val)}/>
     :<Field key={f.key} label={fieldLabel(f)} value={vehicle[f.key]} disabled={locked} multiline={f.multiline} keyboardType={f.keyboardType}
@@ -262,7 +261,7 @@ export default function App() {
     const entry = data.vehicles.find(v => v.id === selectedVehicle);
     body = entry ? <><Text style={s.welcome}>{vehicleName(entry)}</Text>{GROUPS.map(g=><Section key={g.title} title={g.title}>{g.fields.filter(f=>String(entry[f.key]||'').trim()).map(f=><Fact key={f.key} label={fieldLabel(f)} value={entry[f.key]}/>)}</Section>)}<Button primary title="Bearbeiten" onPress={() => openVehicle(entry, 'vehicleDetail')}/></> : <Text style={s.description}>Fahrzeug nicht gefunden.</Text>;
   } else if (screen === 'vehicleForm') body = <><Text style={s.welcome}>{vehicle.id ? 'Fahrzeug bearbeiten' : 'Fahrzeug erfassen'}</Text>
-    <VehicleScan key={vehicle.id||'new'} disabled={busy || mediaBusy} onActivity={setMediaBusy} onApply={applyVehicleScan}/>
+    <VehicleScan key={vehicle.id||'new'} existing={vehicle} disabled={busy || mediaBusy} onActivity={setMediaBusy} onApply={applyVehicleScan}/>
     {GROUPS.map((group,i)=><VehicleFieldGroup key={group.title} group={group} vehicle={vehicle} renderField={vehicleEditor} initiallyOpen={i<2}/>)}
     <PhotoSection title="Fahrzeugfotos" disabled={busy || mediaBusy} onActivity={setMediaBusy} photos={vehicle.photos} onChange={photos=>setVehicle(v=>({...v,photos}))}/>
     <Button primary title={busy ? 'Speichert …' : 'Fahrzeug speichern'} disabled={busy || mediaBusy} onPress={saveVehicle}/>
@@ -314,6 +313,14 @@ export default function App() {
         {rf('residualValue','Restwert (€)',{keyboardType:'decimal-pad'})}
         {!!report.residualValueSource&&<Text style={s.hint}>Quelle: {report.residualValueSource.provider} · {report.residualValueSource.reference}</Text>}
         {rf('depreciation','Wertminderung (€)',{keyboardType:'decimal-pad'})}
+        <Text style={s.sectionTitle}>Abrechnungsdaten</Text>
+        <View style={s.statRow}><View style={s.grow}><Button title="Reparaturschaden" primary={report.billingMode==='repair'} disabled={locked} onPress={()=>updateReport({billingMode:'repair',billingBasis:''})}/></View><View style={s.grow}><Button title="Totalschaden" primary={report.billingMode==='total'} disabled={locked} onPress={()=>updateReport({billingMode:'total',billingBasis:''})}/></View></View>
+        {rf('billingBasis','Geprüfte abweichende Honorargrundlage (€), optional',{keyboardType:'decimal-pad'})}
+        <Text style={s.hint}>Fotokosten ergeben sich aus der tatsächlichen Anzahl der Fotos. Nur tatsächlich angefallene Mengen und vereinbarte Nebenkostensätze verwenden.</Text>
+        {rf('billingTravelKm','Tatsächlich gefahrene Kilometer',{keyboardType:'decimal-pad'})}
+        {rf('billingWritingPages','Schreibseiten (tatsächlich)',{keyboardType:'number-pad'})}
+        {rf('billingCopyPages','Kopien (tatsächlich)',{keyboardType:'number-pad'})}
+        {rf('billingExternalCost','Fremdleistungen netto (€), falls angefallen',{keyboardType:'decimal-pad'})}
         <Button title="Honorar / Büro für diesen Vorgang" disabled={locked} onPress={()=>{setOfficeReportId(report.id);saveReport(isReviewed(report)&&issues.length===0?'Zur Prüfung':'Entwurf','office');}}/>
       </Section><Section title="Prüfübersicht">
         <Fact label="Auftraggeber" value={report.claimant}/><Fact label="Gutachtenart" value={report.type}/><Fact label="Fahrzeug" value={linkedVehicle?vehicleName(linkedVehicle):''}/>

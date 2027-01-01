@@ -54,3 +54,37 @@ test('test PDFs escape user inputs and carry test watermark',()=>{
  const doc=o.saveDocument({title:'MwSt.',recipient:'Test',text:'a < b\nTest'});
  assert.match(o.extraHtml(doc,office().profile),/a &lt; b<br>Test/);
 });
+
+test('automatic invoice uses table damage bracket, documented photos and actual ancillary quantities',()=>{
+ const db={...office(),defaultFeeSource:'own',tables:{own:{version:'Eigen-Test 2027',rows:o.parseTable('1000;250\n2000;350\n5000;600'),expenseRates:o.normalizeExpenseRates({photo:'2,00',travel:'0,75',writing:'1,50',copies:'0,50',postage:'10'}),photoScope:'all'}}};
+ const r={id:'R',billingMode:'repair',repairCost:'1.200',depreciation:'200',photos:[{id:'p1',path:'x.jpg'},{id:'p2',path:'y.jpg'}],billingTravelKm:'12,5',billingWritingPages:'8',billingCopyPages:'3',billingExternalCost:'22'};
+ const v={photos:[{id:'p3',path:'x.jpg'},{id:'p4',path:'z.jpg'}]};
+ const proposal=o.automaticInvoiceProposal(db,r,v);
+ assert.equal(proposal.basis,140000);assert.equal(proposal.fee,35000);assert.equal(proposal.photoCount,3);
+ assert.deepEqual(proposal.items.map(x=>[x.label,x.quantity,x.unit]),[
+  ['Gutachterhonorar','1','350,00'],['Fotokosten','3','2,00'],['Fahrtkosten','12,5','0,75'],['Schreibkosten','8','1,50'],['Kopierkosten','3','0,50'],['Porto/Telefon','1','10,00'],['Fremdleistungen (erfasst, netto)','1','22,00']]);
+ const invoice=o.createInvoice(db,{...form(),...proposal},now);
+ assert.equal(invoice.net,41088);assert.equal(invoice.tax,7807);assert.equal(invoice.gross,48895);
+ assert.match(o.invoiceHtml(invoice),/Eigen-Test 2027/);assert.match(o.invoiceHtml(invoice),/Fotokosten/);
+ db.tables.own.expenseRates.photo='9,00';assert.equal(invoice.items[1].unit,200);
+});
+test('automatic proposals do not guess missing rates, quantities, billing mode, or VKS basis',()=>{
+ const table={version:'Test',rows:o.parseTable('1000;250\n5000;600'),expenseRates:{travel:'0,75',photo:'',writing:'1,00'}};
+ const db={...office(),tables:{own:table,vks:table},defaultFeeSource:'own'};
+ const r={id:'R',billingMode:'repair',repairCost:'500',photos:[{id:'p'}]};
+ const prop=o.automaticInvoiceProposal(db,r);
+ assert.equal(prop.items.length,1);assert.ok(prop.notes.some(n=>n.includes('Fotokosten')));assert.ok(prop.notes.some(n=>n.includes('Fahrtkosten')));
+ assert.throws(()=>o.automaticInvoiceProposal(db,{...r,billingMode:''}),/Reparatur- oder Totalschaden/);
+ assert.throws(()=>o.automaticInvoiceProposal(db,r,null,{source:'vks',mode:'repair'}),/VKS/);
+ assert.equal(o.automaticInvoiceProposal(db,r,null,{source:'vks',mode:'repair',override:'1500'}).fee,60000);
+ assert.throws(()=>o.automaticInvoiceProposal(db,{...r,repairCost:'6000'}),/Honorarklasse/);
+ assert.throws(()=>o.expenseProposal(table,{...r,billingTravelKm:'-1'}),/Menge prüfen/);
+ assert.throws(()=>o.expenseProposal(table,{...r,billingWritingPages:'1,5'}),/Menge prüfen/);
+ assert.throws(()=>o.normalizeExpenseRates({photo:'-3'}));
+ assert.equal(o.billablePhotoCount(r,{photos:[{id:'q'}]},'report'),1);
+});
+test('total loss automatic calculation uses WBW and no repair or residual-value deduction',()=>{
+ const db={...office(),tables:{own:{version:'TEST',rows:o.parseTable('1000;200\n5000;600\n10000;800')}}};
+ const p=o.automaticInvoiceProposal(db,{id:'R',billingMode:'total',repairCost:'999',replacementValue:'7.500',residualValue:'3000'});
+ assert.equal(p.basis,750000);assert.equal(p.fee,80000);assert.equal(p.items.length,1);
+});

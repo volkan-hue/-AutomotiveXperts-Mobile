@@ -14,6 +14,7 @@ const DRAFT_FIELDS = {
   incidentDescription: '', inspectionDate: '', inspectionPlace: '',
   condition: '', damage: '', oldDamage: '', priorDamage: '', notes: '',
   repairCost: '', replacementValue: '', residualValue: '', depreciation: '',
+  billingMode:'',billingBasis:'',billingTravelKm:'',billingWritingPages:'',billingCopyPages:'',billingExternalCost:'',
   status: 'Entwurf', photos: [], damageZones: [],
 };
 const filled = value => String(value ?? '').trim().length > 0;
