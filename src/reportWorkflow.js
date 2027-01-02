@@ -17,6 +17,7 @@ const DRAFT_FIELDS = {
   title: '', type: TYPES[0], vehicleId: '', claimant: '', claimantAddress: '', phone: '', email: '',
   insurer: '', claimNumber: '', incidentDate: '', incidentPlace: '',
   incidentDescription: '', inspectionDate: '', inspectionPlace: '',
+  plannedInspectionDate:'',plannedInspectionNote:'',followUpDate:'',followUpNote:'',
   condition: '', damage: '', oldDamage: '', priorDamage: '', notes: '',
   repairCost: '', replacementValue: '', residualValue: '', depreciation: '',
   lossOfUseRate:null,lossOfUseDays:'',lossOfUsePeriod:'',lossOfUseNote:'',

@@ -36,11 +36,11 @@ async function sharePdf(html){
  await Sharing.shareAsync(file.uri,{mimeType:'application/pdf',UTI:'com.adobe.pdf',dialogTitle:'Test-PDF teilen'});
 }
 function openLink(url){Linking.openURL(url).catch(()=>Alert.alert('Website nicht erreichbar'));}
-export default function Office({reports,vehicles,initialReportId,onApplyOffer,onActivity}){
+export default function Office({reports,vehicles,initialReportId,initialInvoiceFilter,onApplyOffer,onActivity}){
  const [ledger,setLedger]=useState(null), [error,setError]=useState(''), [busy,setBusy]=useState(false);
  const ref=useRef(null),lock=useRef(false);
- const [tab,setTab]=useState(initialReportId?'fee':'overview');
- const [invoicePending,setInvoicePending]=useState(false),[draftId,setDraftId]=useState(''),[invoiceQuery,setInvoiceQuery]=useState(''),[invoiceFilter,setInvoiceFilter]=useState('Alle');
+ const [tab,setTab]=useState(initialReportId?'fee':initialInvoiceFilter?'invoices':'overview');
+ const [invoicePending,setInvoicePending]=useState(false),[draftId,setDraftId]=useState(''),[invoiceQuery,setInvoiceQuery]=useState(''),[invoiceFilter,setInvoiceFilter]=useState(INVOICE_FILTERS.includes(initialInvoiceFilter)?initialInvoiceFilter:'Alle');
  const [profile,setProfile]=useState(freshOffice().profile);
  const [source,setSource]=useState('own'),[tableText,setTableText]=useState(''),[tableVersion,setTableVersion]=useState('');
  const [permissionReference,setPermissionReference]=useState(''),[columnReference,setColumnReference]=useState('');

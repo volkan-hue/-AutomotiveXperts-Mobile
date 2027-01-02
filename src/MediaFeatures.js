@@ -15,6 +15,7 @@ import {PHOTO_GROUPS,PHOTO_CATEGORIES,getCategory,categoryLabel,photoMetadata,ca
 import {allowedTarget,captureLink,linkTargets,photoLinkInfo,sameTarget,setPhotoLink} from './photoLinks';
 import {hasPhotoEdit,setPhotoEdit} from './photoEdits';
 import PhotoEditor,{EditedPhotoPreview} from './PhotoEditor';
+import {INSURANCE_FIELDS,insuranceRecognition,insurancePatch} from './quickIntake';
 
 const MAX_PHOTOS = 30;
 const id = () => Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,12);
@@ -179,6 +180,57 @@ export function VehicleScan({onApply,disabled,onActivity,existing={},allowedKeys
       <Action title="Vorschläge verwerfen" disabled={disabled||working} onPress={()=>{setReview(null);setShowMissing(false);}}/>
     </View>}
     <Text style={s.hint}>Erkennung auf dem Gerät. Nicht erkannte oder nicht vorhandene Angaben bleiben leer oder unverändert; die Beta ist nur für Testdaten vorgesehen.</Text>
+  </View>;
+}
+// Local, conservative letter OCR: only named fields, with manual review.
+export function InsuranceScan({onApply,disabled,onActivity,existing={}}) {
+  const [review,setReview]=useState(null);
+  const [values,setValues]=useState({});
+  const {working,run}=useMediaTask(onActivity,disabled);
+  const locked=disabled||working;
+  const scan=source=>run(async()=>{
+    if(!spatialOcr&&!ocr?.isSupported){Alert.alert('Texterkennung nicht verfügbar','Bitte die Versicherungsangaben manuell eintragen.');return;}
+    const [image]=await pickImages(source,{scan:true});if(!image)return;
+    let normalized,result={suggestions:{},conflicts:{}};
+    try {
+      normalized=await (await ImageManipulator.manipulate(image.uri).renderAsync()).saveAsync({format:SaveFormat.JPEG,compress:1});
+      if(spatialOcr){
+        try{const passes=await spatialOcr.recognize(normalized.uri);result=insuranceRecognition(passes?.[0]||[]);}catch{}
+      }
+      if(!Object.keys(result.suggestions).length&&!Object.keys(result.conflicts).length&&ocr?.isSupported){
+        result=insuranceRecognition(await ocr.extractTextFromImage(normalized.uri));
+      }
+    }finally{
+      for(const uri of [normalized?.uri,image.uri])if(uri&&FS.cacheDirectory&&uri.startsWith(FS.cacheDirectory))try{await FS.deleteAsync(uri,{idempotent:true});}catch{}
+    }
+    setReview(result);setValues(result.suggestions);
+  });
+  const start=source=>{if(review)Alert.alert('Neue Aufnahme?','Die bisherigen unverbindlichen Vorschläge werden durch die neue Aufnahme ersetzt.',[{text:'Abbrechen',style:'cancel'},{text:'Neu scannen',onPress:()=>scan(source)}]);else scan(source);};
+  async function apply(){
+    try{
+      const patch=insurancePatch(values);
+      if(!Object.keys(patch).length)throw Error('Bitte mindestens einen geprüften Wert eingeben.');
+      if(await onApply(patch)===false)return;
+      setReview(null);setValues({});
+    }catch(e){Alert.alert('Angaben prüfen',String(e.message||e));}
+  }
+  return <View style={s.section}>
+    <Text style={s.title}>Versicherungsschreiben scannen</Text>
+    <Action title="Schreiben fotografieren" primary disabled={locked} onPress={()=>start('camera')}/>
+    <Action title="Schreiben aus Galerie" disabled={locked} onPress={()=>start('gallery')}/>
+    <Text style={s.hint}>Lokale Texterkennung für ausdrücklich beschriftete Versicherungsdaten. Kein automatischer Import von Vertragsnummern, Briefdatum oder Gegnerdaten.</Text>
+    {working&&<ActivityIndicator color="#fff"/>}
+    {review&&<View style={s.preview}>
+      <Text style={s.title}>Vorschläge prüfen</Text>
+      <Text style={s.hint}>Mit dem Original vergleichen. Leere Felder bleiben unverändert. Mehrdeutige Werte bitte bewusst auswählen oder korrigieren.</Text>
+      {INSURANCE_FIELDS.map(({key,label})=><View key={key} style={s.info}>
+        <Text style={s.hint}>{label}{existing[key]?' · bisher: '+existing[key]:''}</Text>
+        {review.conflicts[key]?.map(v=><Action key={v} title={v} disabled={locked} onPress={()=>setValues(old=>({...old,[key]:v}))}/>)}
+        <TextInput value={values[key]||''} accessibilityLabel={label+' prüfen'} placeholder="Nicht übernehmen" placeholderTextColor="#A2ACB8" editable={!locked} style={s.scanInput} onChangeText={v=>setValues(old=>({...old,[key]:v}))}/>
+      </View>)}
+      <Action title="Geprüfte Angaben übernehmen" primary disabled={locked} onPress={apply}/>
+      <Action title="Vorschläge verwerfen" disabled={locked} onPress={()=>{setReview(null);setValues({});}}/>
+    </View>}
   </View>;
 }
 function CategoryRow({category,count,selected,onPress,disabled}) {

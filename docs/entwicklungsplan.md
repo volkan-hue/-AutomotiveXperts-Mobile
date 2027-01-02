@@ -67,3 +67,18 @@ Nur fiktive oder ausdrücklich autorisierte Tabellendaten verwenden; keine Origi
 ## Freigaberegel
 
 Der Entwicklungszweig darf erst nach Prüfung in die nächste Beta übernommen werden. Projekt-ID, App-ID, Datenschutzkonfiguration und Release-Workflow bleiben unverändert. Keine kostenpflichtigen Bestellungen. Keine produktive Verarbeitung echter Kundendaten, solange die notwendige Absicherung und fachliche Abnahme fehlen.
+
+## Effizienzpaket 1 – Schnellaufnahme und Büroübersicht
+
+- Direkter Einstieg vom Dashboard oder Gutachtenliste in die bestehende Fahrzeugscheinaufnahme. Aktennummer bleibt lokal und eine Übernahme des Halters als Auftraggeber erfolgt nur nach Bestätigung.
+- Auftraggeber aus gespeicherten Testvorgängen suchen; Name, Anschrift, Telefon und E-Mail werden zusammen und nur nach Bestätigung übernommen. Keine Schaden-, Gegner- oder Versicherungsdaten aus alten Vorgängen.
+- Lokaler Versicherungsschreiben-Scan für ausdrücklich beschriftete Versicherung, Schadennummer und Schadendatum. Bei mehreren Kandidaten keine Vorauswahl; bearbeitbare Vorschläge, keine Übernahme ohne Bestätigung. Nicht beschriftete Felder, Vertragsnummer und Briefdatum nicht interpretieren; manuelle Eingabe bleibt möglich. Nur Foto/Galerie, kein PDF-/Mail-Import.
+- Getrennte geplante Besichtigungstermine und Wiedervorlagen im Gutachten. Dashboard zeigt heutige Termine, fällige Wiedervorlagen und acht chronologische Einträge mit Option auf alle Termine sowie tatsächliche lokale Testrechnungssalden/Überfälligkeiten mit Direktlinks. Kein Kalenderabgleich, Push, produktiver Rechnungsbestand oder automatische Mahnung.
+- Gespeicherte Entwürfe im ersten offenen Bearbeitungsschritt öffnen; zur Prüfung markierte Entwürfe im Prüfschritt.
+
+### Geräte-Abnahme
+1. Schnellaufnahme starten, Scan abbrechen bzw. vorhandene fiktive Fahrzeugdaten kontrolliert übernehmen. Auftraggeberzustimmung ablehnen und bestätigen; kein falscher Auftraggeber. Alte Entwürfe bleiben erhalten.
+2. Fiktiven Auftraggeber aus einem anderen Vorgang suchen und auswählbar machen. Abbruch, Übernahme, fehlendes Telefon, fremde Versicherungsnummer: nur die vier Kontaktdaten ändern.
+3. Fiktives Versicherungsschreiben mit `Versicherung: Test AG`, `Schadennummer: TEST-123`, `Schadendatum: 02.01.2027` scannen. Vertragsnummer und Briefdatum dürfen nicht eingetragen werden. Mehrdeutige Schadennummern, falsches Datum, manuelle Korrektur, Abbruch, bestehende Daten, keine Kamerafreigabe und Wiederöffnung prüfen. Kein echter Dokumentupload.
+4. Geplanten Besichtigungstermin und Wiedervorlage separat vom tatsächlichen Besichtigungsdatum erfassen. Heute-/Fälligkeitszahlen, Links, Erledigen und Wiederöffnung prüfen. Bei geöffnetem Büro Testrechnung und Teilzahlung speichern; zurück zur Übersicht, offenen Saldo und Filter vergleichen.
+5. Nächste Phasen: dokumentbezogene Unterschrift mit Abnahme- und Änderungsschutz, Textfavoriten, sicherer Zugriff/Backup und kontrollierte Schnittstellenkosten. Kein Echtbetrieb vor Sicherheits- und Geräteabnahme.
