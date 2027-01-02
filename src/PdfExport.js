@@ -20,7 +20,7 @@ export async function exportReportPdf(report,vehicle) {
       const resized=await context.renderAsync();
       tmp=await resized.saveAsync({format:SaveFormat.JPEG,compress:.68,base64:true});
       if(!tmp.base64)throw new Error('Bild konnte nicht eingebettet werden.');
-      pictures.push({base64:tmp.base64,source:p.source,category:p.category});
+      pictures.push({id:p.id,base64:tmp.base64,source:p.source,category:p.category});
     } finally {if(tmp?.uri&&FS.cacheDirectory&&tmp.uri.startsWith(FS.cacheDirectory))await FS.deleteAsync(tmp.uri,{idempotent:true}).catch(()=>{});}
   }
   const html=reportHtml(report,vehicle,pictures,formatGermanDate(new Date()));

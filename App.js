@@ -12,6 +12,7 @@ import DamageFindings from './src/DamageFindings';
 import TextSnippets from './src/TextSnippets';
 import {damageNarrative} from './src/reportContent';
 import {zoneLabels} from './src/damageZones';
+import {reconcileFindingLinks,zonePhotoCounts} from './src/photoLinks';
 import {nextCaseNumber} from './src/reportDates';
 import {exportReportPdf} from './src/PdfExport';
 import {createRecordWriter} from './src/localRecords';
@@ -81,6 +82,7 @@ export default function App() {
   const [selectedVehicle, setSelectedVehicle] = useState(null);
   const [step, setStep] = useState(0);
   const [findingEditorOpen,setFindingEditorOpen]=useState(false);
+  const [photoTarget,setPhotoTarget]=useState(null);
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState('Alle');
   const [vehicleQuery, setVehicleQuery] = useState('');
@@ -142,7 +144,7 @@ export default function App() {
     const assignedNumber=entry?null:nextCaseNumber(dataRef.current.reports);
     const item=draft(entry||{id:makeId(),title:assignedNumber,assignedNumber,createdAt:new Date().toISOString()});
     reportRef.current=item;setReport(item);setSaveState(entry?'Lokal gespeichert':'Noch nicht gespeichert');
-    setStep(0);setFindingEditorOpen(false);setVehicleQuery('');setReportReturnScreen(from);setScreen('reportForm');
+    setStep(0);setFindingEditorOpen(false);setPhotoTarget(null);setVehicleQuery('');setReportReturnScreen(from);setScreen('reportForm');
   }
   async function saveVehicle() {
     if (!vehicle.plate.trim() && !vehicle.make.trim() && !vehicle.vin.trim() && !(vehicle.hsn.trim() && vehicle.tsn.trim())) {
@@ -160,16 +162,20 @@ export default function App() {
     }
   }
   function updateReport(patch) {
+    if(patch.damageFindings&&!patch.photos){
+      const photos=reconcileFindingLinks(reportRef.current,patch.damageFindings);
+      if(photos.some((p,i)=>p!==reportRef.current.photos?.[i]))patch={...patch,photos};
+    }
     const item={...reportRef.current,...patch,status:'Entwurf',updatedAt:new Date().toISOString()};
     reportRef.current=item;setReport(item);setSaveState('Änderungen werden gesichert …');
     const version=++revision.current;pendingAutosave.current={item,version};
     cancelTimer();
     if(patch.photos)flushAutosave();else autoTimer.current=setTimeout(flushAutosave,400);
   }
-  function changeStep(index) {
+  function changeStep(index,target=null) {
     if (locked || saveLock.current) return;
     if(findingEditorOpen){Alert.alert('Befund noch nicht übernommen','Bitte die Befunderfassung oder das Diktat übernehmen oder bewusst abbrechen, bevor du den Bereich wechselst.');return;}
-    setStep(index); scroll.current?.scrollTo({y:0,animated:false});
+    setPhotoTarget(target);setStep(index); scroll.current?.scrollTo({y:0,animated:false});
   }
   async function saveReport(status='Entwurf',target='reports') {
     if(saveLock.current||mediaBusy)return;
@@ -314,15 +320,15 @@ export default function App() {
     {step===2&&<>
       <Section title="Besichtigung">{df('inspectionDate','Besichtigungsdatum')}{rf('inspectionPlace','Besichtigungsort')}{tf('condition','Allgemeiner Fahrzeugzustand')}</Section>
       <Section title="Schadensaufnahme">
-        <DamageMap value={report.damageZones} disabled={locked} onChange={damageZones=>updateReport({damageZones})}/>
-        <DamageFindings key={report.id} report={report} disabled={locked} onChange={updateReport} onEditingChange={setFindingEditorOpen}/>
+        <DamageMap value={report.damageZones} photoCounts={zonePhotoCounts(report)} onOpenPhotos={id=>changeStep(3,{kind:'zone',id})} photosDisabled={findingEditorOpen} disabled={locked} onChange={damageZones=>updateReport({damageZones})}/>
+        <DamageFindings key={report.id} report={report} disabled={locked} onChange={updateReport} onEditingChange={setFindingEditorOpen} onOpenPhotos={id=>changeStep(3,{kind:'finding',id})}/>
         {rf('damage','Ergänzende Schadensbeschreibung (Freitext)',{multiline:true})}{tf('oldDamage','Altschäden (unrepariert)')}{tf('priorDamage','Vorschäden / frühere Reparaturen')}{rf('notes','Feststellungen / Notizen',{multiline:true})}
       </Section><Section title="Sachverständige Beurteilung">
         <Text style={s.hint}>Eigene fachliche Feststellungen. Keine automatische Ursachenbewertung oder Reparaturlösung.</Text>
         {tf('inspectionLimits','Besichtigungsumfang / Einschränkungen')}{tf('repairNotes','Reparaturweg / weitere Prüfungen')}{tf('assessment','Fachliche Zusammenfassung')}
       </Section>
     </>}
-    {step===3&&<PhotoSection title="Gutachtenfotos" disabled={locked} onActivity={setMediaBusy} photos={report.photos} onChange={photos=>updateReport({photos})}/>}
+    {step===3&&<PhotoSection title="Gutachtenfotos" reportContext={report} initialDamageTarget={photoTarget} disabled={locked} onActivity={setMediaBusy} photos={report.photos} onChange={photos=>updateReport({photos})}/>}
     {step===4&&<>
       <Section title="Werte (manuelle Eingabe, optional)">
         <Text style={s.hint}>Keine automatische Kalkulation oder Fahrzeugbewertung. Beträge aus deiner geprüften Kalkulation übernehmen.</Text>

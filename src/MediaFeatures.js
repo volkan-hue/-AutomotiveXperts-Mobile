@@ -12,6 +12,7 @@ import {mergeScanReview,editScanField,unlockScanField,scopedRecognition,scanSele
 let spatialOcr;
 try { spatialOcr=require('expo-modules-core').requireOptionalNativeModule('AxDocumentOcr'); } catch { spatialOcr=null; }
 import {PHOTO_GROUPS,PHOTO_CATEGORIES,getCategory,categoryLabel,photoMetadata,categorizePhoto,countCategory} from './photoCategories';
+import {allowedTarget,captureLink,linkTargets,photoLinkInfo,sameTarget,setPhotoLink} from './photoLinks';
 
 const MAX_PHOTOS = 30;
 const id = () => Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,12);
@@ -186,21 +187,41 @@ function CategoryRow({category,count,selected,onPress,disabled}) {
     <Text style={s.chevron}>{selected?'⌃':'›'}</Text>
   </Pressable>;
 }
-export function PhotoSection({photos=[],onChange,disabled,onActivity,title='Fotos'}) {
+export function PhotoSection({photos=[],onChange,disabled,onActivity,title='Fotos',reportContext=null,initialDamageTarget=null}) {
   const {working,run}=useMediaTask(onActivity,disabled);
-  const [selected,setSelected]=useState(null);
+  const [selected,setSelected]=useState(()=>reportContext&&allowedTarget(reportContext,initialDamageTarget)?'damage':null);
+  const [captureTarget,setCaptureTarget]=useState(()=>reportContext&&allowedTarget(reportContext,initialDamageTarget)?initialDamageTarget:null);
+  const [linking,setLinking]=useState(null);
   const [expanded,setExpanded]=useState(null);
   const [relabel,setRelabel]=useState(null);
   const locked=disabled||working;
   const atLimit=photos.length>=MAX_PHOTOS;
   const complete=PHOTO_CATEGORIES.filter(c=>c.id!=='other'&&countCategory(photos,c.id)>0).length;
   const total=PHOTO_CATEGORIES.filter(c=>c.id!=='other').length;
+  const targets=reportContext?linkTargets(reportContext):[];
+  const captureGroups=initialDamageTarget?[...PHOTO_GROUPS.filter(g=>g.categories.some(c=>c.id==='damage')),...PHOTO_GROUPS.filter(g=>!g.categories.some(c=>c.id==='damage'))]:PHOTO_GROUPS;
+  const activeCapture=reportContext?allowedTarget(reportContext,captureTarget):null;
+  const captureInvalid=!!captureTarget&&!activeCapture;
+  const linkedPhoto=linking?.type==='photo'?photos.find(p=>p.id===linking.id):null;
+  function chooseLink(target){
+    if(locked)return;
+    try{
+      if(linking?.type==='capture')setCaptureTarget(target?{kind:target.kind,id:target.id}:null);
+      else if(linking?.type==='photo')onChange(setPhotoLink(photos,linking.id,target,reportContext));
+      setLinking(null);
+    }catch(e){Alert.alert('Fotozuordnung prüfen',String(e.message||e));}
+  }
+  const linkLabel=p=>{
+    const info=photoLinkInfo(p,reportContext);
+    return info.status==='linked'?info.label+(info.unmarked?' · Bereich nicht markiert – prüfen':''):info.status==='invalid'?info.label:'Noch keinem Befund oder Bereich zugeordnet';
+  };
   const add=(source,category)=>run(async()=>{
     if(!getCategory(category))return;
+    const metadata=reportContext?captureLink(reportContext,captureTarget,category):{};
     const remaining=MAX_PHOTOS-photos.length;
     if(remaining<=0){Alert.alert('Fotolimit erreicht','Pro Eintrag sind bis zu 30 Fotos möglich.');return;}
     const assets=await pickImages(source,{limit:remaining});
-    if(assets.length)onChange([...photos,...assets.slice(0,remaining).map(a=>({id:id(),uri:a.uri,fileName:a.fileName||null,category}))]);
+    if(assets.length)onChange([...photos,...assets.slice(0,remaining).map(a=>({id:id(),uri:a.uri,fileName:a.fileName||null,category,...metadata}))]);
   });
   const preview=photos.find(p=>p.id===expanded);
   return <View style={s.section}>
@@ -211,7 +232,7 @@ export function PhotoSection({photos=[],onChange,disabled,onActivity,title='Foto
     </View>
     <Text style={s.hint}>Wähle die Ansicht vor der Aufnahme. Links und rechts beziehen sich immer auf die Fahrtrichtung. Mehrere Bilder pro Kategorie sind möglich; offene Ansichten sind optional.</Text>
     {atLimit&&<Text style={s.limit}>Fotolimit erreicht. Entferne ein Foto, um weitere aufzunehmen.</Text>}
-    {PHOTO_GROUPS.map(group=><View key={group.title} style={s.categoryGroup}>
+    {captureGroups.map(group=><View key={group.title} style={s.categoryGroup}>
       <Text style={s.groupTitle}>{group.title}</Text>
       {group.categories.map(category=>{
         const active=selected===category.id;
@@ -219,8 +240,13 @@ export function PhotoSection({photos=[],onChange,disabled,onActivity,title='Foto
           <CategoryRow category={category} count={countCategory(photos,category.id)} selected={active} disabled={locked} onPress={()=>setSelected(active?null:category.id)}/>
           {active&&<View style={s.capturePanel}>
             <Text style={s.hint}>{category.hint}</Text>
-            <Action title="Foto aufnehmen" primary disabled={locked||atLimit} onPress={()=>add('camera',category.id)}/>
-            <Action title="Aus Galerie hinzufügen" disabled={locked||atLimit} onPress={()=>add('gallery',category.id)}/>
+            {category.id==='damage'&&reportContext&&<View style={s.linkBox}>
+              <Text style={s.groupTitle}>Zuordnung für neue Schadenfotos</Text>
+              <Text style={captureInvalid?s.limit:s.hint}>{activeCapture?activeCapture.label+(activeCapture.unmarked?' · Bereich nicht markiert – prüfen':''):captureInvalid?'Zuordnung nicht mehr verfügbar. Bitte erneut auswählen.':'Keine Zuordnung gewählt'}</Text>
+              <Action title="Befund / Fahrzeugbereich wählen" disabled={locked} onPress={()=>setLinking({type:'capture'})}/>
+            </View>}
+            <Action title="Foto aufnehmen" primary disabled={locked||atLimit||(category.id==='damage'&&captureInvalid)} onPress={()=>add('camera',category.id)}/>
+            <Action title="Aus Galerie hinzufügen" disabled={locked||atLimit||(category.id==='damage'&&captureInvalid)} onPress={()=>add('gallery',category.id)}/>
           </View>}
         </View>;
       })}
@@ -228,17 +254,21 @@ export function PhotoSection({photos=[],onChange,disabled,onActivity,title='Foto
     {working&&<ActivityIndicator color="#fff" accessibilityLabel="Foto wird geöffnet"/>}
     {!!photos.length&&<>
       <Text style={[s.title,{marginTop:16}]}>Aufgenommene Fotos</Text>
-      <View style={s.gallery}>{photos.map(p=>{
+      <View style={s.gallery}>{photos.map((p,i)=>{
         const label=categoryLabel(p.category);
         return <View key={p.id} style={s.thumbnail}>
           <Pressable accessibilityRole="button" accessibilityLabel={label+' vergrößern'} disabled={locked} onPress={()=>setExpanded(expanded===p.id?null:p.id)}><Image style={s.image} source={{uri:photoUri(p)}} resizeMode="cover"/></Pressable>
-          <Text style={s.photoLabel}>{label}</Text>
+          <Text style={s.photoLabel}>{'Bild '+(i+1)+' · '+label}</Text>
+          {reportContext&&p.category==='damage'&&<>
+            <Text style={s.linkLabel}>{linkLabel(p)}</Text>
+            <Pressable accessibilityRole="button" disabled={locked} onPress={()=>setLinking({type:'photo',id:p.id})} style={s.photoAction}><Text style={s.relabelText}>Befund / Bereich zuordnen</Text></Pressable>
+          </>}
           <Pressable accessibilityRole="button" accessibilityLabel={label+' neu zuordnen'} disabled={locked} onPress={()=>setRelabel(p.id)} style={s.photoAction}><Text style={s.relabelText}>Ansicht ändern</Text></Pressable>
           <Pressable accessibilityRole="button" accessibilityLabel={label+' entfernen'} disabled={locked} onPress={()=>Alert.alert('Foto entfernen?','Die Zuordnung wird beim Speichern entfernt. Das Original in deiner Galerie bleibt erhalten.',[{text:'Abbrechen',style:'cancel'},{text:'Entfernen',style:'destructive',onPress:()=>{setExpanded(null);onChange(photos.filter(x=>x.id!==p.id));}}])} style={s.photoAction}><Text style={s.remove}>Entfernen</Text></Pressable>
         </View>;
       })}</View>
     </>}
-    {preview&&<View><Text style={s.photoLabel}>{categoryLabel(preview.category)}</Text><Image source={{uri:photoUri(preview)}} style={s.fullImage} resizeMode="contain"/><Action title="Vorschau schließen" disabled={locked} onPress={()=>setExpanded(null)}/></View>}
+    {preview&&<View><Text style={s.photoLabel}>{categoryLabel(preview.category)}</Text>{reportContext&&preview.category==='damage'&&<Text style={s.linkLabel}>{linkLabel(preview)}</Text>}<Image source={{uri:photoUri(preview)}} style={s.fullImage} resizeMode="contain"/><Action title="Vorschau schließen" disabled={locked} onPress={()=>setExpanded(null)}/></View>}
     <Modal visible={relabel!==null} animationType="slide" onRequestClose={()=>setRelabel(null)}>
       <SafeAreaView style={s.modal}>
         <View style={s.modalHeader}><Text style={s.title}>Foto neu zuordnen</Text><Action title="Abbrechen" onPress={()=>setRelabel(null)}/></View>
@@ -250,10 +280,30 @@ export function PhotoSection({photos=[],onChange,disabled,onActivity,title='Foto
         </ScrollView>
       </SafeAreaView>
     </Modal>
-    <Text style={s.hint}>Die Beschriftung wird mit jedem Bild beim Speichern des Fahrzeugs oder Gutachtens dauerhaft lokal gespeichert. Verwende in dieser Beta nur Testdaten.</Text>
+    {reportContext&&<Modal visible={linking!==null} animationType="slide" onRequestClose={()=>setLinking(null)}>
+      <SafeAreaView style={s.modal}>
+        <View style={s.modalHeader}><Text style={s.title}>{linking?.type==='capture'?'Neue Schadenfotos zuordnen':'Schadenfoto zuordnen'}</Text><Action title="Abbrechen" onPress={()=>setLinking(null)}/></View>
+        <ScrollView contentContainerStyle={s.modalContent}>
+          <Text style={s.hint}>Wähle einen bestätigten Einzelbefund oder einen markierten Bereich. Die App bewertet den Bildinhalt nicht automatisch.</Text>
+          {linkedPhoto&&<Image source={{uri:photoUri(linkedPhoto)}} style={s.fullImage} resizeMode="contain"/>}
+          <Action title="Ohne Befund- oder Bereichszuordnung" primary={!((linking?.type==='capture'?captureTarget:linkedPhoto?.damageLink))} disabled={locked} onPress={()=>chooseLink(null)}/>
+          {!targets.length&&<Text style={s.hint}>Noch kein Befund oder markierter Fahrzeugbereich vorhanden. Erfasse ihn zuerst im Schadenschritt.</Text>}
+          {['finding','zone'].map(kind=>{
+            const options=targets.filter(t=>t.kind===kind);
+            return options.length>0&&<View key={kind} style={s.categoryGroup}>
+              <Text style={s.groupTitle}>{kind==='finding'?'Bestätigte Einzelbefunde':'Markierte Fahrzeugbereiche'}</Text>
+              {options.map(t=><Action key={t.kind+':'+t.id} title={t.label+(t.unmarked?' · Bereich nicht markiert – prüfen':'')} primary={sameTarget(t,linking?.type==='capture'?captureTarget:linkedPhoto?.damageLink)} disabled={locked} onPress={()=>chooseLink(t)}/>)}
+            </View>;
+          })}
+        </ScrollView>
+      </SafeAreaView>
+    </Modal>}
+    <Text style={s.hint}>{reportContext?'Die Beschriftung und bestätigte Zuordnung werden dauerhaft lokal gespeichert. Bei Wechsel zu Alt-/Vorschaden oder einer anderen Ansicht wird die Befundzuordnung entfernt.':'Die Beschriftung wird mit jedem Bild dauerhaft lokal gespeichert.'} Verwende in dieser Beta nur Testdaten.</Text>
   </View>;
 }
 const s=StyleSheet.create({
+  linkBox:{borderWidth:1,borderColor:'#485466',borderRadius:10,padding:10,marginBottom:10},
+  linkLabel:{color:'#BFC9D6',fontSize:12,lineHeight:17,paddingHorizontal:8,paddingBottom:6},
   scanInput:{backgroundColor:"#101318",borderWidth:1,borderColor:"#536276",borderRadius:8,color:"#FFFFFF",fontSize:16,padding:12,minHeight:44},
   progressBox:{backgroundColor:'#101318',padding:12,borderRadius:10,marginBottom:12},
   progressText:{color:'#D7E2EE',fontSize:13,fontWeight:'600',marginBottom:8},

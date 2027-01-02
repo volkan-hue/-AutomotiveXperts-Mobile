@@ -2,6 +2,7 @@ const {parseGermanDate}=require('./reportDates');
 const {zoneLabels}=require('./damageZones');
 const {validFindings,findingValidation}=require('./reportContent');
 const {PHOTO_CATEGORIES,getCategory}=require('./photoCategories');
+const {photoLinkInfo,linkedPhotoNumbers}=require('./photoLinks');
 const STEPS = [
   { id: 'case', title: 'Auftrag', short: 'Auftrag' },
   { id: 'vehicle', title: 'Fahrzeug', short: 'Fahrzeug' },
@@ -71,6 +72,14 @@ function reviewDetails(report, vehicle) {
  const reportUnassigned=(report.photos||[]).filter(p=>!getCategory(p?.category)).length;
  const vehicleUnassigned=(vehicle?.photos||[]).filter(p=>!getCategory(p?.category)).length;
  if(reportUnassigned)hint('report-photo-category',3,reportUnassigned+' Gutachtenfoto(s) ohne zugeordnete Kategorie.');
+ const currentPhotos=report.photos||[];
+ const invalidLinks=currentPhotos.filter(p=>{const x=photoLinkInfo(p,report);return x.status==='invalid'||(x.status==='linked'&&x.unmarked);}).length;
+ if(invalidLinks)hint('photo-links-review',3,invalidLinks+' Fotozuordnung(en) prüfen: Befund oder markierter Bereich fehlt.');
+ const unlinkedDamage=currentPhotos.filter(p=>p?.category==='damage'&&photoLinkInfo(p,report).status==='none').length;
+ if(unlinkedDamage)hint('damage-photo-unlinked',3,unlinkedDamage+' Schadenfoto(s) ohne Befund-/Bereichszuordnung. Bei Bedarf zuordnen.');
+ const withoutPhotos=validFindings(report).filter(f=>!linkedPhotoNumbers(report,{kind:'finding',id:f.id}).length);
+ if(withoutPhotos.length&&currentPhotos.some(p=>p?.category==='damage'))hint('findings-photo-coverage',3,withoutPhotos.length+' Einzelbefund(e) ohne direkt zugeordnetes Foto. Relevanz prüfen.');
+
  if(vehicleUnassigned)hint('vehicle-photo-category',1,vehicleUnassigned+' Fahrzeugfoto(s) ohne zugeordnete Kategorie.');
  if(report.type==='Schadengutachten'){
   const wanted=['front-center','front-left','front-right','rear-center','rear-left','rear-right','vin','mileage','damage'];

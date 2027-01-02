@@ -3,7 +3,7 @@ import {View,Text,TouchableOpacity,StyleSheet} from 'react-native';
 import Svg,{Path,Rect,Text as SvgText,G,Line} from 'react-native-svg';
 import {ZONES,zoneLabels,toggleZone} from './damageZones';
 
-export default function DamageMap({value=[],onChange,disabled=false}) {
+export default function DamageMap({value=[],onChange,photoCounts={},onOpenPhotos,photosDisabled=false,disabled=false}) {
   const select=id=>{if(!disabled)onChange(toggleZone(value,id));};
   return <View style={s.wrap}>
     <Text style={s.hint}>Beschädigte Teile am Fahrzeug antippen. Mehrere Bereiche auswählbar. Links und rechts gelten in Fahrtrichtung.</Text>
@@ -24,7 +24,10 @@ export default function DamageMap({value=[],onChange,disabled=false}) {
       </Svg>
     </View>
     <Text style={s.selected}>{zoneLabels(value).length?zoneLabels(value).length+' Schadensbereiche ausgewählt':'Noch kein Bereich ausgewählt'}</Text>
+    {!!onOpenPhotos&&ZONES.filter(z=>value.includes(z.id)).map(z=><TouchableOpacity key={'photos-'+z.id} accessibilityRole="button" disabled={disabled||photosDisabled} style={[s.photoRow,(disabled||photosDisabled)&&{opacity:.5}]} onPress={()=>onOpenPhotos(z.id)}>
+      <Text style={s.photoLabel}>{z.label}</Text><Text style={s.photoAction}>{(photoCounts[z.id]||0)+' Foto(s) · Fotos ›'}</Text>
+    </TouchableOpacity>)}
     <View style={s.chips}>{ZONES.map(z=>{const selected=value.includes(z.id);return <TouchableOpacity key={z.id} disabled={disabled} accessibilityRole="checkbox" accessibilityState={{checked:selected,disabled}} onPress={()=>select(z.id)} style={[s.chip,selected&&s.active]}><Text style={[s.chipText,selected&&s.activeText]}>{selected?'✓ ':''}{z.label}</Text></TouchableOpacity>})}</View>
   </View>;
 }
-const s=StyleSheet.create({wrap:{gap:10,marginBottom:12},hint:{color:'#AAB9C8',fontSize:13,lineHeight:19},canvas:{backgroundColor:'#101820',borderRadius:12,borderWidth:1,borderColor:'#324555',paddingVertical:12},selected:{color:'#F4F7FA',fontSize:15,fontWeight:'700'},chips:{flexDirection:'row',flexWrap:'wrap',gap:6},chip:{borderWidth:1,borderColor:'#435767',borderRadius:8,padding:9,minHeight:38,justifyContent:'center'},active:{backgroundColor:'#ECA65D',borderColor:'#FFDEAD'},chipText:{color:'#C8D6E0',fontSize:12},activeText:{color:'#20150B',fontWeight:'700'}});
+const s=StyleSheet.create({photoRow:{borderWidth:1,borderColor:'#435767',borderRadius:8,padding:10,minHeight:44,gap:4},photoLabel:{color:'#F4F7FA',fontSize:14,fontWeight:'600'},photoAction:{color:'#8BE0CD',fontSize:13},wrap:{gap:10,marginBottom:12},hint:{color:'#AAB9C8',fontSize:13,lineHeight:19},canvas:{backgroundColor:'#101820',borderRadius:12,borderWidth:1,borderColor:'#324555',paddingVertical:12},selected:{color:'#F4F7FA',fontSize:15,fontWeight:'700'},chips:{flexDirection:'row',flexWrap:'wrap',gap:6},chip:{borderWidth:1,borderColor:'#435767',borderRadius:8,padding:9,minHeight:38,justifyContent:'center'},active:{backgroundColor:'#ECA65D',borderColor:'#FFDEAD'},chipText:{color:'#C8D6E0',fontSize:12},activeText:{color:'#20150B',fontWeight:'700'}});

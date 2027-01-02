@@ -8,7 +8,7 @@ Ausgangspunkt: `feature/office-accounting-beta`, Commit `2de2d2f796302becec3527b
 |---|---|---|---|
 | P0 | iPhone-Testversion | Expo SDK 54, bestehendes EAS-Projekt, manuelle Upload-Workflow-Konfiguration | Exakten iOS-Build und Commit in Expo/EAS identifizieren, native OCR am iPhone 17 testen, TestFlight-Zuweisung und tatsächliche Installierbarkeit nachweisen. Kein automatischer kostenpflichtiger Build oder Upload. |
 | P0 | Fahrzeugscanner | Lokale Apple-Vision-OCR, C.1.1–C.1.3, vollständige Feldgruppen, Konfliktreview | Test mit fiktiven Teil-I-Mustern und unterschiedlichen Aufnahmebedingungen. Halter, Anschrift, FIN, HSN/TSN, technische Codes, manuelle Korrektur und Wiederöffnung einzeln prüfen. |
-| P0 | Schaden und Fotos | 15 Kartenbereiche, einzelne Befunde, beschriftete Fotokategorien, lokale Fotopfade | Durchgängigen fiktiven Schadenfall vom Scan bis zum PDF testen; Fotoqualität, Zuordnung, Neustart und Fehlerfall. Gezielte Zuordnung einzelner Fotos zu Befunden als nächste Softwareverbesserung. |
+| P0 | Schaden und Fotos | 15 Kartenbereiche, einzelne Befunde, beschriftete Fotokategorien, lokale Fotopfade | Durchgängigen fiktiven Schadenfall vom Scan bis zum PDF testen; Fotoqualität, Zuordnung, Neustart und Fehlerfall. Gezielte Fotozuordnung im Diktat-Entwicklungszweig implementiert; Geräte-Abnahme noch offen. |
 | P0 | Gutachtenentwurf | Bearbeitbare Textbausteine, Prüfung, getrennte Alt-/Vorschäden, PDF-Entwurf | Soll-Gutachten mit dem erzeugten PDF vergleichen (Inhalte, Vollständigkeit, Bildreihenfolge). Fachliche Freigabe und Unterschrift separat konzipieren; keine automatische Freigabe. |
 | P1 | Sprache | iOS-Tastaturdiktat in Freitext, strukturierte manuelle Befunde | Dieses Änderungspaket: lokaler strukturierter Diktat-Assistent mit einzeln bestätigten Vorschlägen. Anschließend freiere Sprache nur nach Datenschutz-/Kostenfreigabe und mit strikter Prüfung vor Übernahme. |
 | P1 | Sicherheit | Lokaler AsyncStorage-Entwurf, serialisierte Sicherung, Fotos im App-Dokumentordner | Bedrohungsmodell, Zugriffsschutz, verschlüsselte Speicherung, verschlüsseltes Backup und Wiederherstellung testen. Cloud-Synchronisierung erst mit definiertem Datenmodell, Rollen und Datenschutzprüfung. Vor Echtdatenbetrieb erforderlich. |
@@ -29,6 +29,20 @@ Nur fiktive Daten verwenden. Sprachfunktionen des Systems können von Geräteein
 6. Abbruch, Navigation bei geöffnetem Editor, Tastatur-/iOS-Diktierverhalten, Mehrfachauswahl und Zurücksetzen nach Textänderung prüfen. Nach Abbruch keine neuen Befunde.
 
 Automatische Tests prüfen die lokale Auswertung, Auswahl, Duplikate, Grenzen, unveränderte Bestandsdaten und Ausgabe im bestehenden PDF. Sie ersetzen weder einen nativen Build noch den Geräte-Abnahmetest.
+
+## Geräte-Abnahme für verknüpfte Schadenfotos
+
+Nur fiktive Daten verwenden.
+
+1. Schadenfall anlegen, Tür vorne links markieren und zwei bestätigte unterschiedliche Befunde erfassen.
+2. In einem Befund „Fotos aufnehmen / zuordnen“ antippen. Prüfen: im Fotobereich ist „Schadensbereiche“ geöffnet und genau dieser Befund für neue Fotos ausgewählt. Ein Testbild mit der Kamera bzw. Galerie aufnehmen, dann abbrechen ohne zweites Bild; nur das erste Bild darf gespeichert werden.
+3. Ein allgemeines Schadenfoto nachträglich dem zweiten Befund zuordnen oder über die Karte einem markierten Bereich direkt zuweisen. Einem Altschaden-/Vorschadenfoto darf keine aktuelle Befundverknüpfung angeboten werden.
+4. Zum Schadenschritt wechseln: Nummern je Befund und Fotoanzahl je markiertem Kartenbereich vergleichen. Entwurf speichern, App neu öffnen und Zuordnungen erneut kontrollieren. Weitere Fahrzeugfotos hinzufügen; sie dürfen nicht als Beleg zum Befund zählen.
+5. PDF exportieren. Fotoverweise im Text müssen auf die tatsächlichen nummerierten Bilder zeigen. Bildbeschriftungen und Kategorien kontrollieren. Prüfung auch mit zwei Bildern pro Befund.
+6. Einen Befund ändern bzw. löschen: Das Foto bleibt bestehen, die alte Verbindung wird gelöst und ist neu zuzuordnen. Bereichsmarkierung entfernen: Prüfhinweis, Foto bleibt vorhanden. Kategorie eines verknüpften Fotos auf Altschaden bzw. Vorschaden ändern: aktuelle Verknüpfung wird gelöst. Foto löschen: Referenz darf nicht im PDF verbleiben.
+7. Kamerazugriffsverweigerung, Galeriewahl-Abbruch, Gerätedrehung, Navigation, lokale Speicherung und erneute PDF-Erstellung auf dem iPhone 17 prüfen.
+
+Automatische Prüfungen decken Metadaten, Zuordnung, Kreuzverweise, Löschen/Ändern, Kategorien, Alt-/Vorschäden und bestehende Datensätze ab. Die praktische Geräteprüfung bleibt erforderlich.
 
 ## Freigaberegel
 
