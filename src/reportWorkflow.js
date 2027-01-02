@@ -3,6 +3,7 @@ const {zoneLabels}=require('./damageZones');
 const {validFindings,findingValidation}=require('./reportContent');
 const {PHOTO_CATEGORIES,getCategory}=require('./photoCategories');
 const {photoLinkInfo,linkedPhotoNumbers}=require('./photoLinks');
+const {emptyOpponent}=require('./reportParties');
 const STEPS = [
   { id: 'case', title: 'Auftrag', short: 'Auftrag' },
   { id: 'vehicle', title: 'Fahrzeug', short: 'Fahrzeug' },
@@ -33,7 +34,7 @@ function normalizeFindingRecords(raw){
  });
 }
 const draft = entry => ({
-  ...DRAFT_FIELDS, ...entry,
+  ...DRAFT_FIELDS, ...emptyOpponent(), opponentHolderScanSurname:'', opponentHolderScanGiven:'', ...entry,
   photos: Array.isArray(entry?.photos) ? entry.photos : [],
   damageZones: Array.isArray(entry?.damageZones) ? entry.damageZones : [],
   damageFindings: normalizeFindingRecords(entry?.damageFindings),
@@ -101,7 +102,7 @@ function filterReports(reports, vehicles, query, filter = 'Alle') {
     if (filter === 'Zur Prüfung' && !isReviewed(r)) return false;
     if (filter === 'Entwürfe' && isReviewed(r)) return false;
     const v = vehicles.find(v => v.id === r.vehicleId);
-    return [r.title, r.claimant, r.claimNumber, r.insurer, r.type, v?.plate, v?.vin, v?.make, v?.model, v?.holderName, v?.holderFirstNames]
+    return [r.title, r.claimant, r.claimNumber, r.insurer, r.opponentDriverName, r.opponentHolderName, r.opponentPlate, r.opponentClaimNumber, r.type, v?.plate, v?.vin, v?.make, v?.model, v?.holderName, v?.holderFirstNames]
       .some(value => String(value || '').toLocaleLowerCase('de').includes(needle));
   });
 }

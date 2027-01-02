@@ -44,6 +44,16 @@ Nur fiktive Daten verwenden.
 
 Automatische Prüfungen decken Metadaten, Zuordnung, Kreuzverweise, Löschen/Ändern, Kategorien, Alt-/Vorschäden und bestehende Datensätze ab. Die praktische Geräteprüfung bleibt erforderlich.
 
+## Geräte-Abnahme für Auftrag, Unfallgegner und Fotobearbeitung
+
+Nur mit vollständig fiktiven Daten testen:
+
+1. Neues Gutachten → Auftrag → Fahrzeugschein scannen. Fiktiven Schein über Kamera oder Galerie erfassen, Halter und Fahrzeugdaten vergleichen, ggf. Teilaufnahme C.1.1–C.1.3. Geprüfte Daten übernehmen und „Fahrzeug speichern und Halterdaten übernehmen“ wählen. Bestätigen, falls Halter = Auftraggeber; Name und Anschrift müssen erscheinen, Telefon und E-Mail bleiben separat. Beim Ablehnen keine Auftraggeberänderung. Vorhandene abweichende Person und fehlende Felder bewusst prüfen.
+2. Unfallgegner: separaten Fahrer und getrennten Halter sowie Kennzeichen/Versicherung/Schadennummer eingeben. Optional gegnerischen Schein scannen; nur Halter- und relevante Fahrzeugfelder dürfen sich ändern. Abbrechen, Wiederöffnung und explizite Halter-zu-Fahrer-Übernahme nur bei identischer Person prüfen.
+3. Foto aufnehmen oder auswählen, „Foto bearbeiten“ öffnen. Drehen, Ausschnitt mit zwei Ecken, Pfeil und Rahmen setzen. Markierungen müssen innerhalb des gewählten Ausschnitts liegen. Bearbeitung speichern, Foto vergrößern und prüfen; Miniatur zeigt Original mit Hinweis. Wieder öffnen, letzte Markierung entfernen, alles zurücksetzen oder abbrechen; ursprüngliches Foto bleibt erhalten.
+4. App schließen/neu öffnen, zugeordnetes Bild erneut öffnen und PDF teilen. Prüfen: bearbeitete Aufnahme, richtige Orientierung, Ausschnitt und Markierungen, Kennzeichnung und Bildnummer; getrennte Auftraggeber-/Halter-/Gegnerdaten. Zusätzlich Foto des Fahrzeugs (nicht nur Gutachtenfoto) bearbeiten und speichern.
+5. Native Bildbearbeitung, Kamera-/Galerieabbruch, Fotozuordnung, Speicherfehler, OCR-Konflikte und die Datenübernahme auf dem echten iPhone 17 prüfen. Automatisierte Tests und Offline-JavaScript-Export ersetzen diese Prüfung nicht.
+
 ## Freigaberegel
 
 Der Entwicklungszweig darf erst nach Prüfung in die nächste Beta übernommen werden. Projekt-ID, App-ID, Datenschutzkonfiguration und Release-Workflow bleiben unverändert. Keine kostenpflichtigen Bestellungen. Keine produktive Verarbeitung echter Kundendaten, solange die notwendige Absicherung und fachliche Abnahme fehlen.

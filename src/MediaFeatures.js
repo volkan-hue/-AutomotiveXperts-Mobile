@@ -13,6 +13,8 @@ let spatialOcr;
 try { spatialOcr=require('expo-modules-core').requireOptionalNativeModule('AxDocumentOcr'); } catch { spatialOcr=null; }
 import {PHOTO_GROUPS,PHOTO_CATEGORIES,getCategory,categoryLabel,photoMetadata,categorizePhoto,countCategory} from './photoCategories';
 import {allowedTarget,captureLink,linkTargets,photoLinkInfo,sameTarget,setPhotoLink} from './photoLinks';
+import {hasPhotoEdit,setPhotoEdit} from './photoEdits';
+import PhotoEditor,{EditedPhotoPreview} from './PhotoEditor';
 
 const MAX_PHOTOS = 30;
 const id = () => Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,12);
@@ -77,7 +79,7 @@ function useMediaTask(onActivity,disabled) {
   }
   return {working,run};
 }
-export function VehicleScan({onApply,disabled,onActivity,existing={}}) {
+export function VehicleScan({onApply,disabled,onActivity,existing={},allowedKeys=null}) {
   const [review,setReview]=useState(null);
   const [showMissing,setShowMissing]=useState(false);
   const {working,run}=useMediaTask(onActivity,disabled);
@@ -110,6 +112,7 @@ export function VehicleScan({onApply,disabled,onActivity,existing={}}) {
       }
       result=mergeRecognition(passes);
       result=scopedRecognition(result,scope);
+      if(allowedKeys)result={suggestions:Object.fromEntries(Object.entries(result.suggestions||{}).filter(([k])=>allowedKeys.includes(k))),conflicts:Object.fromEntries(Object.entries(result.conflicts||{}).filter(([k])=>allowedKeys.includes(k)))};
     } finally {
       for (const uri of [normalized?.uri,image.uri]) {
         if (uri && FS.cacheDirectory && uri.startsWith(FS.cacheDirectory)) {
@@ -125,16 +128,17 @@ export function VehicleScan({onApply,disabled,onActivity,existing={}}) {
     setReview(previous=>mergeScanReview(previous,result));
   });
   const {values:selected,error:selectionError}=scanSelection(review);
-  const missing=CORE_KEYS.filter(k=>!selected[k]&&!existing[k]);
+  const missing=CORE_KEYS.filter(k=>(!allowedKeys||allowedKeys.includes(k))&&!selected[k]&&!existing[k]);
   const replacements=replacementKeys(existing,selected);
   function apply(){
-    const accept=()=>{onApply(selected);setReview(null);setShowMissing(false);};
+    const accept=async()=>{try{if(await onApply(selected)===false)return;setReview(null);setShowMissing(false);}catch{Alert.alert('Übernahme fehlgeschlagen','Die geprüften Vorschläge bleiben geöffnet. Bitte erneut versuchen.');}};
     if(replacements.length){Alert.alert('Vorhandene Angaben ersetzen?',replacements.map(k=>fieldLabel(FIELD_BY_KEY[k])).join(', ')+'. Nur die bestätigten Werte ändern sich. Alle übrigen Angaben bleiben erhalten.',[{text:'Abbrechen',style:'cancel'},{text:'Ersetzen',onPress:accept}]);}
     else accept();
   }
   const resolve=(key,value)=>setReview(previous=>editScanField(previous,key,value));
   return <View style={s.section}>
-    <Text style={s.title}>Fahrzeugschein scannen</Text>
+    <Text style={s.title}>{allowedKeys?'Gegnerischen Fahrzeugschein scannen':'Fahrzeugschein scannen'}</Text>
+    {!!allowedKeys&&<Text style={s.hint}>Nur Name und Anschrift des Halters sowie Kennzeichen, Marke, Modell und FIN übernehmen. Keine Fahrerzuordnung.</Text>}
     <Text style={s.hint}>Schein vollständig auffalten, gut ausleuchten und gerade fotografieren. Bei kleinen Schriften Halterbereich und technische Hälfte einzeln scannen. Die Vorschläge werden bis zur Übernahme gesammelt. Sicherheitsabdeckung geschlossen lassen.</Text>
     <Action title={review?'Weiteren Bereich fotografieren':'Fahrzeugschein fotografieren'} primary onPress={()=>scan('camera')} disabled={disabled||working}/>
     <Action title={review?'Weiteres Bild aus Galerie':'Fahrzeugschein aus Galerie'} onPress={()=>scan('gallery')} disabled={disabled||working}/>
@@ -152,7 +156,7 @@ export function VehicleScan({onApply,disabled,onActivity,existing={}}) {
       {Object.keys(review.conflicts).length>0&&<Text style={s.limit}>Mehrdeutige Werte: Bitte den richtigen Wert auswählen oder später manuell eintragen.</Text>}
       <Action title={showMissing?'Nur erkannte und bearbeitete Felder zeigen':'Alle Fahrzeugschein-Felder anzeigen / ergänzen'} disabled={disabled||working} onPress={()=>setShowMissing(v=>!v)}/>
       {GROUPS.map(group=>{
-        const fields=group.fields.filter(f=>f.code&&(showMissing||HOLDER_KEYS.includes(f.key)||Object.prototype.hasOwnProperty.call(review.suggestions,f.key)||Object.prototype.hasOwnProperty.call(review.conflicts,f.key)));
+        const fields=group.fields.filter(f=>f.code&&(!allowedKeys||allowedKeys.includes(f.key))&&(showMissing||HOLDER_KEYS.includes(f.key)||Object.prototype.hasOwnProperty.call(review.suggestions,f.key)||Object.prototype.hasOwnProperty.call(review.conflicts,f.key)));
         if(!fields.length)return null;
         return <View key={group.title}><Text style={s.groupTitle}>{group.title}</Text>
           {fields.map(f=><View key={f.key} style={s.info}>
@@ -193,7 +197,9 @@ export function PhotoSection({photos=[],onChange,disabled,onActivity,title='Foto
   const [captureTarget,setCaptureTarget]=useState(()=>reportContext&&allowedTarget(reportContext,initialDamageTarget)?initialDamageTarget:null);
   const [linking,setLinking]=useState(null);
   const [expanded,setExpanded]=useState(null);
+  const [showOriginal,setShowOriginal]=useState(false);
   const [relabel,setRelabel]=useState(null);
+  const [editingPhoto,setEditingPhoto]=useState(null);
   const locked=disabled||working;
   const atLimit=photos.length>=MAX_PHOTOS;
   const complete=PHOTO_CATEGORIES.filter(c=>c.id!=='other'&&countCategory(photos,c.id)>0).length;
@@ -224,6 +230,7 @@ export function PhotoSection({photos=[],onChange,disabled,onActivity,title='Foto
     if(assets.length)onChange([...photos,...assets.slice(0,remaining).map(a=>({id:id(),uri:a.uri,fileName:a.fileName||null,category,...metadata}))]);
   });
   const preview=photos.find(p=>p.id===expanded);
+  const editing=photos.find(p=>p.id===editingPhoto);
   return <View style={s.section}>
     <Text style={s.title}>{title} ({photos.length}/{MAX_PHOTOS})</Text>
     <View style={s.progressBox}>
@@ -257,8 +264,10 @@ export function PhotoSection({photos=[],onChange,disabled,onActivity,title='Foto
       <View style={s.gallery}>{photos.map((p,i)=>{
         const label=categoryLabel(p.category);
         return <View key={p.id} style={s.thumbnail}>
-          <Pressable accessibilityRole="button" accessibilityLabel={label+' vergrößern'} disabled={locked} onPress={()=>setExpanded(expanded===p.id?null:p.id)}><Image style={s.image} source={{uri:photoUri(p)}} resizeMode="cover"/></Pressable>
+          <Pressable accessibilityRole="button" accessibilityLabel={label+' vergrößern'} disabled={locked} onPress={()=>{setShowOriginal(false);setExpanded(expanded===p.id?null:p.id);}}><Image style={s.image} source={{uri:photoUri(p)}} resizeMode="cover"/></Pressable>
           <Text style={s.photoLabel}>{'Bild '+(i+1)+' · '+label}</Text>
+          {hasPhotoEdit(p.photoEdit)&&<Text style={s.linkLabel}>Bearbeitet · Miniatur zeigt Original</Text>}
+          <Pressable accessibilityRole="button" accessibilityLabel={label+' bearbeiten'} disabled={locked} onPress={()=>setEditingPhoto(p.id)} style={s.photoAction}><Text style={s.relabelText}>Foto bearbeiten</Text></Pressable>
           {reportContext&&p.category==='damage'&&<>
             <Text style={s.linkLabel}>{linkLabel(p)}</Text>
             <Pressable accessibilityRole="button" disabled={locked} onPress={()=>setLinking({type:'photo',id:p.id})} style={s.photoAction}><Text style={s.relabelText}>Befund / Bereich zuordnen</Text></Pressable>
@@ -268,7 +277,8 @@ export function PhotoSection({photos=[],onChange,disabled,onActivity,title='Foto
         </View>;
       })}</View>
     </>}
-    {preview&&<View><Text style={s.photoLabel}>{categoryLabel(preview.category)}</Text>{reportContext&&preview.category==='damage'&&<Text style={s.linkLabel}>{linkLabel(preview)}</Text>}<Image source={{uri:photoUri(preview)}} style={s.fullImage} resizeMode="contain"/><Action title="Vorschau schließen" disabled={locked} onPress={()=>setExpanded(null)}/></View>}
+    {preview&&<View><Text style={s.photoLabel}>{categoryLabel(preview.category)}</Text>{reportContext&&preview.category==='damage'&&<Text style={s.linkLabel}>{linkLabel(preview)}</Text>}{hasPhotoEdit(preview.photoEdit)&&!showOriginal?<EditedPhotoPreview uri={photoUri(preview)} raw={preview.photoEdit}/>:<Image source={{uri:photoUri(preview)}} style={s.fullImage} resizeMode="contain"/>}{hasPhotoEdit(preview.photoEdit)&&<Action title={showOriginal?'Bearbeitete Aufnahme anzeigen':'Unverändertes Original anzeigen'} disabled={locked} onPress={()=>setShowOriginal(!showOriginal)}/>}<Action title="Foto bearbeiten" disabled={locked} onPress={()=>setEditingPhoto(preview.id)}/><Action title="Vorschau schließen" disabled={locked} onPress={()=>setExpanded(null)}/></View>}
+    {editing&&<PhotoEditor key={editing.id} uri={photoUri(editing)} raw={editing.photoEdit} onClose={()=>setEditingPhoto(null)} onSave={recipe=>{onChange(setPhotoEdit(photos,editing.id,recipe));setShowOriginal(false);setEditingPhoto(null);}}/>}
     <Modal visible={relabel!==null} animationType="slide" onRequestClose={()=>setRelabel(null)}>
       <SafeAreaView style={s.modal}>
         <View style={s.modalHeader}><Text style={s.title}>Foto neu zuordnen</Text><Action title="Abbrechen" onPress={()=>setRelabel(null)}/></View>
