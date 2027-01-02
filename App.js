@@ -78,6 +78,7 @@ export default function App() {
   const [officeReportId,setOfficeReportId]=useState('');
   const [officeFilter,setOfficeFilter]=useState('');
   const [officeOrder,setOfficeOrder]=useState(false);
+  const [officePacket,setOfficePacket]=useState(false);
   const [officeSummary,setOfficeSummary]=useState(null);
   const [summaryError,setSummaryError]=useState(false);
   const [allSchedule,setAllSchedule]=useState(false);
@@ -176,7 +177,7 @@ export default function App() {
     openVehicle(null,'reportForm',true);
   }
   function openOfficeInvoices(filter=''){
-    setOfficeReportId('');setOfficeFilter(filter);setOfficeOrder(false);setScreen('office');
+    setOfficeReportId('');setOfficeFilter(filter);setOfficeOrder(false);setOfficePacket(false);setScreen('office');
   }
   function reuseContact(source){
     const patch=contactPatch(source);
@@ -352,7 +353,7 @@ export default function App() {
     <Button title={'Fahrzeuge verwalten ('+data.vehicles.length+')'} onPress={()=>setScreen('vehicles')}/>
     <Text style={s.hint}>Beta · Lokale Speicherung auf diesem Gerät. Nur fiktive Testdaten verwenden.</Text>
   </>;
-  else if (screen === 'office') body=<Office reports={data.reports} vehicles={data.vehicles} initialReportId={officeReportId} initialInvoiceFilter={officeFilter} initialOrder={officeOrder} onReturnOrder={()=>{const r=dataRef.current.reports.find(x=>x.id===officeReportId);if(r)openReport(r,'reports',0);else setScreen('reports');}} onApplyOffer={applyOfficeOffer} onActivity={setOfficeBusy}/>;
+  else if (screen === 'office') body=<Office reports={data.reports} vehicles={data.vehicles} initialReportId={officeReportId} initialInvoiceFilter={officeFilter} initialOrder={officeOrder} initialPacket={officePacket} onReturnOrder={()=>{const r=dataRef.current.reports.find(x=>x.id===officeReportId);if(r)openReport(r,'reports',officePacket?4:0);else setScreen('reports');}} onApplyOffer={applyOfficeOffer} onActivity={setOfficeBusy}/>;
   else if (screen === 'vehicles') body = <><Text style={s.welcome}>Fahrzeuge</Text><Button primary title="Fahrzeug erfassen" onPress={() => openVehicle(null)}/>
     {data.vehicles.length === 0 && <Text style={s.description}>Noch keine Fahrzeuge erfasst.</Text>}
     {data.vehicles.map(v => <TouchableOpacity accessibilityRole="button" key={v.id} style={s.card} onPress={() => {setSelectedVehicle(v.id); setScreen('vehicleDetail');}}><Text style={s.cardTitle}>{vehicleName(v)}</Text><Text style={s.hint}>{v.vin || 'FIN nicht erfasst'}</Text></TouchableOpacity>)}
@@ -398,7 +399,7 @@ export default function App() {
 
         {rf('claimant','Name / Firma')}{rf('claimantAddress','Anschrift des Auftraggebers',{multiline:true})}{rf('phone','Telefon',{keyboardType:'phone-pad'})}{rf('email','E-Mail',{keyboardType:'email-address',autoCapitalize:'none'})}</Section>
       <Section title="Gutachtenauftrag">
-        <Button primary title="Auftrag vorbereiten / Testunterschrift" disabled={locked} onPress={()=>{setOfficeReportId(report.id);setOfficeFilter('');setOfficeOrder(true);saveReport(isReviewed(report)&&issues.length===0?'Zur Prüfung':'Entwurf','office');}}/>
+        <Button primary title="Auftrag vorbereiten / Testunterschrift" disabled={locked} onPress={()=>{setOfficeReportId(report.id);setOfficeFilter('');setOfficeOrder(true);setOfficePacket(false);saveReport(isReviewed(report)&&issues.length===0?'Zur Prüfung':'Entwurf','office');}}/>
         <Text style={s.hint}>Auftraggeber und Fahrzeug werden aus diesem Vorgang vorgeschlagen. Nur fiktive Testdaten verwenden.</Text>
       </Section>
       <Section title="Versicherung & Ereignis"><InsuranceScan key={report.id} existing={report} disabled={locked} onActivity={setMediaBusy} onApply={applyInsurance}/>{rf('insurer','Versicherung')}{rf('claimNumber','Schadennummer')}{df('incidentDate','Schadendatum')}{rf('incidentPlace','Schadenort')}{rf('incidentDescription','Unfallhergang / Auftrag',{multiline:true})}</Section>
@@ -468,19 +469,19 @@ export default function App() {
         {rf('billingDiagnostics','Fehlerspeicherauslesungen · Anzahl',{keyboardType:'number-pad'})}
         <Text style={s.hint}>Bereits über einen Leistungssatz abgerechnete Kosten nicht zusätzlich als Fremdleistung erfassen.</Text>
         {rf('billingExternalCost','Weitere Fremdleistungen netto (€), falls angefallen',{keyboardType:'decimal-pad'})}
-        <Button title="Honorar / Büro für diesen Vorgang" disabled={locked} onPress={()=>{setOfficeReportId(report.id);setOfficeFilter('');setOfficeOrder(false);saveReport(isReviewed(report)&&issues.length===0?'Zur Prüfung':'Entwurf','office');}}/>
+        <Button title="Honorar / Büro für diesen Vorgang" disabled={locked} onPress={()=>{setOfficeReportId(report.id);setOfficeFilter('');setOfficeOrder(false);setOfficePacket(false);saveReport(isReviewed(report)&&issues.length===0?'Zur Prüfung':'Entwurf','office');}}/>
       </Section><Section title="Prüfübersicht">
         <Fact label="Auftraggeber" value={report.claimant}/>{(report.opponentDriverName||report.opponentHolderName||report.opponentPlate)&&<><Fact label="Unfallgegner – Fahrer" value={report.opponentDriverName}/><Fact label="Unfallgegner – Halter" value={report.opponentHolderName}/><Fact label="Gegnerisches Kennzeichen" value={report.opponentPlate}/></>}<Fact label="Gutachtenart" value={report.type}/><Fact label="Fahrzeug" value={linkedVehicle?vehicleName(linkedVehicle):''}/>
         <Fact label="Besichtigung" value={report.inspectionDate}/><Fact label="Markierte Schadensbereiche" value={zoneLabels(report.damageZones).join(', ')}/><Fact label="Erfasste Befunde" value={damageNarrative(report)}/><Fact label="Ergänzende Schadensbeschreibung" value={report.damage}/><Fact label="Altschäden" value={report.oldDamage}/><Fact label="Vorschäden" value={report.priorDamage}/><Fact label="Gutachtenfotos" value={String(report.photos.length)}/><Fact label="Besichtigungsumfang" value={report.inspectionLimits}/><Fact label="Reparaturweg / weitere Prüfungen" value={report.repairNotes}/><Fact label="Fachliche Zusammenfassung" value={report.assessment}/>
         {issues.length ? <><Text style={s.sectionTitle}>Pflichtangaben noch offen ({issues.length})</Text>{issues.map(checkLink)}</> : <Text style={s.success}>✓ Grundangaben zur Prüfung vorhanden</Text>}
         {!!hints.length&&<><Text style={s.sectionTitle}>Weitere Hinweise zur fachlichen Prüfung</Text>{hints.map(checkLink)}</>}
         <Text style={s.hint}>„Zur Prüfung“ kennzeichnet einen lokalen Entwurf, kein rechtsgültiges oder fertig freigegebenes Gutachten.</Text>
-        <Button title="PDF-Entwurf erstellen / teilen" disabled={locked} onPress={shareDraft}/><Button title="Zur Prüfung speichern" primary disabled={locked||issues.length>0} onPress={()=>saveReport('Zur Prüfung')}/>
+        <Button title="PDF-Entwurf erstellen / teilen" disabled={locked} onPress={shareDraft}/><Button title="Dokumentenpaket & Versicherungsanschreiben" disabled={locked} onPress={()=>{setOfficeReportId(report.id);setOfficeFilter('');setOfficeOrder(false);setOfficePacket(true);saveReport(isReviewed(report)&&issues.length===0?'Zur Prüfung':'Entwurf','office');}}/><Button title="Zur Prüfung speichern" primary disabled={locked||issues.length>0} onPress={()=>saveReport('Zur Prüfung')}/>
       </Section>
     </>}
     <View style={s.statRow}>{step>0&&<View style={s.grow}><Button title="‹ Vorheriger" disabled={locked} onPress={()=>changeStep(step-1)}/></View>}{step<STEPS.length-1&&<View style={s.grow}><Button title="Weiter ›" primary disabled={locked} onPress={()=>changeStep(step+1)}/></View>}</View>
   </>;
-  const navigate = target=>{if(locked||saveLock.current)return; if(target==='reports'){setFilter('Alle');setQuery('')} if(target==='office'){setOfficeReportId('');setOfficeFilter('');setOfficeOrder(false);}setScreen(target)};
+  const navigate = target=>{if(locked||saveLock.current)return; if(target==='reports'){setFilter('Alle');setQuery('')} if(target==='office'){setOfficeReportId('');setOfficeFilter('');setOfficeOrder(false);setOfficePacket(false);}setScreen(target)};
   const isList = ['home','reports','vehicles','office'].includes(screen);
   return <SafeAreaView style={s.container}><StatusBar barStyle="light-content"/><KeyboardAvoidingView style={s.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
     <View style={s.header}><View style={s.rowBetween}><Text style={s.brand}>Automotive<Text style={s.brandAccent}>Xperts</Text></Text><Text style={s.headerTag}>MOBILE</Text></View>

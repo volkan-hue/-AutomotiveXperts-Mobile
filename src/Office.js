@@ -5,6 +5,9 @@ import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
 import {formatGermanDate,parseGermanDate} from './reportDates';
 import OrderSignature from './OrderSignature';
+import CasePacket from './CasePacket';
+import {exportCasePacket} from './PdfExport';
+import {savePacketLetter} from './casePacket';
 import {ORDER_TITLE,ORDER_TEMPLATE,orderContext,prepareOrderDraft,orderProblem} from './orderSignature';
 import {OFFER_TAX_BASES,offerTaxLabel,offerAvailability,offerImportProblem,confirmOfferTaxBasis,compareOffers,prepareVatDocument,documentLinkProblem,INVOICE_FILTERS,filterInvoices,saveInvoiceDraft,removeInvoiceDraft,finalizeInvoiceDraft,PROVIDERS,FEE_SOURCES,EXPENSE_RATES,validateTableAuthorization,tableAttribution,normalizeExpenseRates,expenseProposal,automaticInvoiceProposal,billablePhotoCount,freshOffice,money,euro,amount,feeBasis,parseTable,suggestFee,lineItem,totals,paid,outstanding,status,recordPayment,reminderDraft,createOffer,saveDocument,invoiceHtml,reminderHtml,extraHtml} from './officeLedger';
 
@@ -38,10 +41,10 @@ async function sharePdf(html){
  await Sharing.shareAsync(file.uri,{mimeType:'application/pdf',UTI:'com.adobe.pdf',dialogTitle:'Test-PDF teilen'});
 }
 function openLink(url){Linking.openURL(url).catch(()=>Alert.alert('Website nicht erreichbar'));}
-export default function Office({reports,vehicles,initialReportId,initialInvoiceFilter,initialOrder=false,onReturnOrder,onApplyOffer,onActivity}){
+export default function Office({reports,vehicles,initialReportId,initialInvoiceFilter,initialOrder=false,initialPacket=false,onReturnOrder,onApplyOffer,onActivity}){
  const [ledger,setLedger]=useState(null), [error,setError]=useState(''), [busy,setBusy]=useState(false);
  const ref=useRef(null),lock=useRef(false);
- const [tab,setTab]=useState(initialOrder?'docs':initialReportId?'fee':initialInvoiceFilter?'invoices':'overview');
+ const [tab,setTab]=useState(initialPacket?'packet':initialOrder?'docs':initialReportId?'fee':initialInvoiceFilter?'invoices':'overview');
  const [invoicePending,setInvoicePending]=useState(false),[draftId,setDraftId]=useState(''),[invoiceQuery,setInvoiceQuery]=useState(''),[invoiceFilter,setInvoiceFilter]=useState(INVOICE_FILTERS.includes(initialInvoiceFilter)?initialInvoiceFilter:'Alle');
  const [profile,setProfile]=useState(freshOffice().profile);
  const [source,setSource]=useState('own'),[tableText,setTableText]=useState(''),[tableVersion,setTableVersion]=useState('');
@@ -59,6 +62,7 @@ export default function Office({reports,vehicles,initialReportId,initialInvoiceF
    const raw=await AsyncStorage.getItem(KEY);const next=raw?JSON.parse(raw):freshOffice();
    if(next?.version!==1||!next.profile||!next.tables||!Array.isArray(next.invoices)||!Array.isArray(next.offers)||!Array.isArray(next.documents))throw Error('Datenformat');
    if(next.invoiceDrafts!==undefined&&!Array.isArray(next.invoiceDrafts))throw Error('Entwurfsformat');
+   if(next.packetLetters!==undefined&&(!Array.isArray(next.packetLetters)||next.packetLetters.some(x=>!x||typeof x.reportId!=='string')))throw Error('Anschreibenformat');
    next.invoiceDrafts=next.invoiceDrafts||[];ref.current=next;setLedger(next);setProfile({...freshOffice().profile,...next.profile});const def=next.defaultFeeSource||'own';setSource(def);setTableText(next.tables[def]?.text||'');setTableVersion(next.tables[def]?.version||'');setPermissionReference(next.tables[def]?.permissionReference||'');setColumnReference(next.tables[def]?.columnReference||'');setExpenseRates(next.tables[def]?.expenseRates||{});setPhotoScope(next.tables[def]?.photoScope||'report');
  }catch{setError('Bürodaten konnten nicht geladen werden. Es werden keine bestehenden Daten überschrieben.');}};
  useEffect(()=>{load();},[]);
@@ -160,9 +164,9 @@ export default function Office({reports,vehicles,initialReportId,initialInvoiceF
  }
  return <View>
   <Text style={s.heading}>Büro</Text>
-  {initialOrder&&onReturnOrder&&<Btn title="‹ Zurück zum Gutachten" disabled={busy} onPress={()=>Alert.alert('Zum Gutachten zurück?','Nicht gespeicherte Dokumenteingaben gehen verloren. Gespeicherte Testaufträge bleiben erhalten.',[{text:'Weiter bearbeiten',style:'cancel'},{text:'Zurück',onPress:onReturnOrder}])}/>}
+  {(initialOrder||initialPacket)&&onReturnOrder&&<Btn title="‹ Zurück zum Gutachten" disabled={busy} onPress={()=>Alert.alert('Zum Gutachten zurück?','Nicht gespeicherte Dokumenteingaben gehen verloren. Gespeicherte Testaufträge bleiben erhalten.',[{text:'Weiter bearbeiten',style:'cancel'},{text:'Zurück',onPress:onReturnOrder}])}/>}
   <Hint>Lokale Beta · Nur fiktive Testdaten. Kein Versand, keine Live-Schnittstellen und keine produktionsreife Buchhaltung. Speichere Rechnungsentwürfe vor dem Verlassen des Büros.</Hint>
-  <Choice disabled={busy} choices={[{id:'overview',label:'Übersicht'},{id:'fee',label:'Honorar'},{id:'invoices',label:'Rechnungen'},{id:'offers',label:'Restwert & Bewertung'},{id:'docs',label:'Zusatzdokumente'},{id:'settings',label:'Einstellungen'}]} value={tab==='invoice'?'invoices':tab} onChange={t=>{setSelected('');setTab(t);}}/>
+  <Choice disabled={busy} choices={[{id:'overview',label:'Übersicht'},{id:'fee',label:'Honorar'},{id:'invoices',label:'Rechnungen'},{id:'offers',label:'Restwert & Bewertung'},{id:'docs',label:'Zusatzdokumente'},{id:'packet',label:'Dokumentenpaket'},{id:'settings',label:'Einstellungen'}]} value={tab==='invoice'?'invoices':tab} onChange={t=>{setSelected('');setTab(t);}}/>
   {busy&&<ActivityIndicator color="#8BE0CD"/>}
   {tab==='overview'&&<>
     <Panel title="Offene Posten"><View style={s.wrap}><Summary label="Offene Beträge" value={euro(open)}/><Summary label="Zahlungseingänge" value={euro(paidTotal)}/><Summary label="Überfällige Rechnungen" value={String(overdue.length)}/></View></Panel>
@@ -330,6 +334,10 @@ export default function Office({reports,vehicles,initialReportId,initialInvoiceF
      })}
    </Panel>)}
   </>}
+  {tab==='packet'&&<CasePacket reports={reports} vehicles={vehicles} ledger={ledger} initialReportId={initialReportId} busy={busy} onSaveLetter={async(id,letter)=>{const r=reports.find(x=>x.id===id);if(await save(old=>savePacketLetter(old,r,letter)))Alert.alert('Anschreiben-Entwurf gespeichert','Die Belegauswahl wird nicht dauerhaft gespeichert und muss vor jedem Export neu geprüft werden.');}} onExport={(id,letter,keys)=>run(async()=>{
+    const r=reports.find(x=>x.id===id);if(!r)throw Error('Gutachten nicht mehr verfügbar.');
+    return exportCasePacket(r,reportVehicle(r),ref.current,letter,keys);
+  })}/>}
   {tab==='docs'&&<>
     <Panel title="Zusatzdokument erstellen">
       {!!doc.invoiceLink&&<Hint>Rechnungsbezug: {doc.invoiceLink.number} · vorgeschlagener geprüfter Steueranteil {euro(doc.invoiceLink.requested)}. Bei Änderung der Rechnung oder des Zahlungsstands bitte neu vorbereiten.</Hint>}
