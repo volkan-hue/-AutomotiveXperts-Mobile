@@ -70,7 +70,7 @@ test('review keeps blockers separate from optional checks and links to the corre
  assert.ok(!hints.find(x=>x.code==='photo-coverage').message.includes('Frontansicht Mitte'));
  assert.equal(reviewDetails({...r,damageZones:[]},vehicle).find(x=>x.code==='unmarked-findings').step,2);
  assert.equal(reviewDetails({...r,claimant:''},vehicle).find(x=>x.code==='claimant').severity,'blocking');
- const full={...r,incidentDate:'01.12.2026',photos:PHOTO_CATEGORIES.map(c=>({id:c.id,category:c.id})),repairNotes:'Geprüft',assessment:'Test'};
+ const full={...r,incidentDate:'01.12.2026',photos:PHOTO_CATEGORIES.map(c=>({id:c.id,category:c.id,...(c.id==='damage'?{damageLink:{kind:'finding',id:'a'}}:{})})),repairNotes:'Geprüft',assessment:'Test'};
  assert.deepEqual(reviewDetails(full,{plate:'AX-TEST'}),[]);
 });
 test('PDF includes escaped structured findings, user-written narrative and expert notes',()=>{

@@ -1,7 +1,8 @@
 import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
 import * as FS from 'expo-file-system/legacy';
-import {ImageManipulator,SaveFormat} from 'expo-image-manipulator';
+import {renderPhoto,removeRenderedPhoto} from './photoRendering';
+import {projectMarks,hasPhotoEdit} from './photoEdits';
 import {photoUri} from './MediaFeatures';
 import {formatGermanDate} from './reportDates';
 import {reportHtml} from './reportPdf';
@@ -15,13 +16,10 @@ export async function exportReportPdf(report,vehicle) {
     if(!uri||!uri.startsWith('file://'))throw new Error('Mindestens ein Foto kann nicht lokal geöffnet werden.');
     let tmp;
     try {
-      const context=ImageManipulator.manipulate(uri);const original=await context.renderAsync();
-      if(Math.max(original.width,original.height)>1250)context.resize(original.width>=original.height?{width:1250}:{height:1250});
-      const resized=await context.renderAsync();
-      tmp=await resized.saveAsync({format:SaveFormat.JPEG,compress:.68,base64:true});
+      tmp=await renderPhoto(uri,p.photoEdit,{maxEdge:1250,base64:true});
       if(!tmp.base64)throw new Error('Bild konnte nicht eingebettet werden.');
-      pictures.push({base64:tmp.base64,source:p.source,category:p.category});
-    } finally {if(tmp?.uri&&FS.cacheDirectory&&tmp.uri.startsWith(FS.cacheDirectory))await FS.deleteAsync(tmp.uri,{idempotent:true}).catch(()=>{});}
+      pictures.push({id:p.id,base64:tmp.base64,width:tmp.width,height:tmp.height,marks:projectMarks(p.photoEdit),edited:hasPhotoEdit(p.photoEdit),source:p.source,category:p.category});
+    } finally {await removeRenderedPhoto(tmp?.uri);}
   }
   const html=reportHtml(report,vehicle,pictures,formatGermanDate(new Date()));
   const pdf=await Print.printToFileAsync({html,width:595,height:842,margins:{top:36,bottom:36,left:36,right:36}});

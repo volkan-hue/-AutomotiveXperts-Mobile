@@ -2,6 +2,9 @@ const {parseGermanDate}=require('./reportDates');
 const {zoneLabels}=require('./damageZones');
 const {validFindings,findingValidation}=require('./reportContent');
 const {PHOTO_CATEGORIES,getCategory}=require('./photoCategories');
+const {photoLinkInfo,linkedPhotoNumbers}=require('./photoLinks');
+const {emptyOpponent}=require('./reportParties');
+const {lossOfUseResult}=require('./lossOfUse');
 const STEPS = [
   { id: 'case', title: 'Auftrag', short: 'Auftrag' },
   { id: 'vehicle', title: 'Fahrzeug', short: 'Fahrzeug' },
@@ -16,6 +19,7 @@ const DRAFT_FIELDS = {
   incidentDescription: '', inspectionDate: '', inspectionPlace: '',
   condition: '', damage: '', oldDamage: '', priorDamage: '', notes: '',
   repairCost: '', replacementValue: '', residualValue: '', depreciation: '',
+  lossOfUseRate:null,lossOfUseDays:'',lossOfUsePeriod:'',lossOfUseNote:'',
   billingMode:'',billingBasis:'',billingTravelKm:'',billingWritingPages:'',billingCopyPages:'',billingSecondPhotoCount:'',billingAxleAlignment:'',billingBodyMeasurement:'',billingDiagnostics:'',billingExternalCost:'',
   inspectionLimits:'',repairNotes:'',assessment:'',status: 'Entwurf', photos: [], damageZones: [], damageFindings: [],
 };
@@ -32,7 +36,7 @@ function normalizeFindingRecords(raw){
  });
 }
 const draft = entry => ({
-  ...DRAFT_FIELDS, ...entry,
+  ...DRAFT_FIELDS, ...emptyOpponent(), opponentHolderScanSurname:'', opponentHolderScanGiven:'', ...entry,
   photos: Array.isArray(entry?.photos) ? entry.photos : [],
   damageZones: Array.isArray(entry?.damageZones) ? entry.damageZones : [],
   damageFindings: normalizeFindingRecords(entry?.damageFindings),
@@ -71,6 +75,14 @@ function reviewDetails(report, vehicle) {
  const reportUnassigned=(report.photos||[]).filter(p=>!getCategory(p?.category)).length;
  const vehicleUnassigned=(vehicle?.photos||[]).filter(p=>!getCategory(p?.category)).length;
  if(reportUnassigned)hint('report-photo-category',3,reportUnassigned+' Gutachtenfoto(s) ohne zugeordnete Kategorie.');
+ const currentPhotos=report.photos||[];
+ const invalidLinks=currentPhotos.filter(p=>{const x=photoLinkInfo(p,report);return x.status==='invalid'||(x.status==='linked'&&x.unmarked);}).length;
+ if(invalidLinks)hint('photo-links-review',3,invalidLinks+' Fotozuordnung(en) prüfen: Befund oder markierter Bereich fehlt.');
+ const unlinkedDamage=currentPhotos.filter(p=>p?.category==='damage'&&photoLinkInfo(p,report).status==='none').length;
+ if(unlinkedDamage)hint('damage-photo-unlinked',3,unlinkedDamage+' Schadenfoto(s) ohne Befund-/Bereichszuordnung. Bei Bedarf zuordnen.');
+ const withoutPhotos=validFindings(report).filter(f=>!linkedPhotoNumbers(report,{kind:'finding',id:f.id}).length);
+ if(withoutPhotos.length&&currentPhotos.some(p=>p?.category==='damage'))hint('findings-photo-coverage',3,withoutPhotos.length+' Einzelbefund(e) ohne direkt zugeordnetes Foto. Relevanz prüfen.');
+
  if(vehicleUnassigned)hint('vehicle-photo-category',1,vehicleUnassigned+' Fahrzeugfoto(s) ohne zugeordnete Kategorie.');
  if(report.type==='Schadengutachten'){
   const wanted=['front-center','front-left','front-right','rear-center','rear-left','rear-right','vin','mileage','damage'];
@@ -80,6 +92,9 @@ function reviewDetails(report, vehicle) {
   if(absent.length)hint('photo-coverage',3,'Noch nicht kategorisiert oder aufgenommen: '+absent.join(', ')+'. Relevanz beim konkreten Vorgang prüfen.');
   if(!filled(report.repairNotes))hint('repair-notes',2,'Reparaturweg / weitere Prüfungen noch nicht dokumentiert (falls relevant).');
  }
+ const loss=lossOfUseResult(report,vehicle);
+ if(loss.active&&loss.problem)issue('loss-of-use',4,'Nutzungsausfall: '+loss.problem);
+ else if(loss.pending)hint('loss-of-use-days',4,'Nutzungsausfall: Tagessatz erfasst; Gesamtbetrag offen, weil keine geprüften Ausfalltage eingetragen sind.');
  if(!filled(report.assessment))hint('assessment',2,'Fachliche Zusammenfassung noch nicht erfasst.');
  return result;
 }
@@ -92,7 +107,7 @@ function filterReports(reports, vehicles, query, filter = 'Alle') {
     if (filter === 'Zur Prüfung' && !isReviewed(r)) return false;
     if (filter === 'Entwürfe' && isReviewed(r)) return false;
     const v = vehicles.find(v => v.id === r.vehicleId);
-    return [r.title, r.claimant, r.claimNumber, r.insurer, r.type, v?.plate, v?.vin, v?.make, v?.model, v?.holderName, v?.holderFirstNames]
+    return [r.title, r.claimant, r.claimNumber, r.insurer, r.opponentDriverName, r.opponentHolderName, r.opponentPlate, r.opponentClaimNumber, r.type, v?.plate, v?.vin, v?.make, v?.model, v?.holderName, v?.holderFirstNames]
       .some(value => String(value || '').toLocaleLowerCase('de').includes(needle));
   });
 }

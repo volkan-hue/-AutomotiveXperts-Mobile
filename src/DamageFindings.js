@@ -1,6 +1,8 @@
 import React,{useState} from 'react';
 import {Alert,StyleSheet,Text,TextInput,TouchableOpacity,View} from 'react-native';
 import {ZONES} from './damageZones';
+import DictationAssist from './DictationAssist';
+import {linkedPhotoNumbers} from './photoLinks';
 import {DAMAGE_KINDS,applyFinding,removeFinding,findingDescription,findingValidation,damageNarrative} from './reportContent';
 
 const newId=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,10);
@@ -8,8 +10,9 @@ const initial=(report)=>({zoneId:report.damageZones?.length===1?report.damageZon
 function Btn({title,onPress,disabled=false,active=false}){return <TouchableOpacity accessibilityRole="button" accessibilityState={{disabled,selected:active}} disabled={disabled} onPress={onPress} style={[s.btn,active&&s.active,disabled&&s.disabled]}><Text style={[s.label,active&&s.activeText]}>{title}</Text></TouchableOpacity>;}
 function Input({label,value,onChangeText,disabled,multi=false}){return <View><Text style={s.label}>{label}</Text><TextInput accessibilityLabel={label} editable={!disabled} value={value||''} onChangeText={onChangeText} multiline={multi} style={[s.input,multi&&s.multi]}/></View>;}
 
-export default function DamageFindings({report,onChange,onEditingChange,disabled=false}){
+export default function DamageFindings({report,onChange,onEditingChange,onOpenPhotos,disabled=false}){
  const [editing,setEditing]=useState(null);
+ const [dictating,setDictating]=useState(false);
  const [form,setForm]=useState(()=>initial(report));
  const findings=Array.isArray(report.damageFindings)?report.damageFindings:[];
  const selectedZones=ZONES.filter(z=>report.damageZones?.includes(z.id));
@@ -18,21 +21,28 @@ export default function DamageFindings({report,onChange,onEditingChange,disabled
  const update=(key,value)=>setForm(old=>({...old,[key]:value}));
  function start(f){setForm(f?{...f}:initial(report));setEditing(f?.id||newId());onEditingChange?.(true);}
  function close(){setEditing(null);onEditingChange?.(false);}
+ function startDictation(){setDictating(true);onEditingChange?.(true);}
+ function closeDictation(){setDictating(false);onEditingChange?.(false);}
  function save(){
   try{onChange(applyFinding(report,form,editing));close();}
   catch(e){Alert.alert('Befund prüfen',String(e.message||e));}
  }
  function remove(f){
-  Alert.alert('Befund entfernen?','Die zugehörige Markierung am Fahrzeug bleibt erhalten.',[{text:'Abbrechen',style:'cancel'},{text:'Entfernen',style:'destructive',onPress:()=>{onChange(removeFinding(report,f.id));if(editing===f.id)close();}}]);
+  Alert.alert('Befund entfernen?','Die Markierung und Fotos bleiben erhalten. Fotoverknüpfungen zu diesem Befund werden entfernt.',[{text:'Abbrechen',style:'cancel'},{text:'Entfernen',style:'destructive',onPress:()=>{onChange(removeFinding(report,f.id));if(editing===f.id)close();}}]);
  }
  return <View style={s.container}>
   <Text style={s.hint}>Befunde einzeln nach Bereich und beobachteter Art dokumentieren. Die App leitet weder Ursache noch Reparaturbedarf aus einer Markierung ab.</Text>
-  {findings.map((item,i)=><View key={item.id||i} style={s.card}>
+  {findings.map((item,i)=>{const numbers=linkedPhotoNumbers(report,{kind:'finding',id:item.id});return <View key={item.id||i} style={s.card}>
     <Text style={s.title}>{findingDescription(item)||'Unvollständiger Befund – bitte bearbeiten'}</Text>
     {item.zoneId!=='other'&&!report.damageZones?.includes(item.zoneId)&&<Text style={s.warning}>Bereich zurzeit nicht auf der Schadenskarte markiert.</Text>}
-    <View style={s.row}><Btn title="Bearbeiten" disabled={disabled||!!editing} onPress={()=>start(item)}/><Btn title="Entfernen" disabled={disabled||!!editing} onPress={()=>remove(item)}/></View>
-  </View>)}
-  {!editing&&<Btn title="+ Beobachteten Befund erfassen" active disabled={disabled} onPress={()=>start()}/>}
+    <Text style={s.hint}>{numbers.length?'Verknüpft: '+(numbers.length===1?'Bild ':'Bilder ')+numbers.join(', '):'Noch kein Foto zugeordnet'}</Text>
+    <View style={s.row}>{!!onOpenPhotos&&!findingValidation(item)&&<Btn title="Fotos aufnehmen / zuordnen" disabled={disabled||!!editing||dictating} onPress={()=>onOpenPhotos(item.id)}/>}<Btn title="Bearbeiten" disabled={disabled||!!editing||dictating} onPress={()=>start(item)}/><Btn title="Entfernen" disabled={disabled||!!editing||dictating} onPress={()=>remove(item)}/></View>
+  </View>})}
+  {!editing&&!dictating&&<>
+   <Btn title="+ Beobachteten Befund erfassen" active disabled={disabled} onPress={()=>start()}/>
+   <Btn title="Befunde diktieren / strukturiert eingeben" disabled={disabled} onPress={startDictation}/>
+  </>}
+  {dictating&&<DictationAssist report={report} onChange={onChange} onClose={closeDictation} disabled={disabled}/>}
   {!!editing&&<View style={s.card}>
     <Text style={s.title}>Befund erfassen / bearbeiten</Text>
     <Text style={s.label}>Fahrzeugbereich</Text>
@@ -41,7 +51,7 @@ export default function DamageFindings({report,onChange,onEditingChange,disabled
     <Text style={s.label}>Beobachtete Befundart</Text>
     <View style={s.row}>{DAMAGE_KINDS.map(k=><Btn key={k.id} title={k.label} active={form.kind===k.id} disabled={disabled} onPress={()=>update('kind',k.id)}/>)}</View>
     <Input label="Lage / Ausprägung / Bemerkung (optional, bei sonstigem Befund erforderlich)" value={form.note} onChangeText={v=>update('note',v)} disabled={disabled} multi/>
-    <Text style={s.hint}>Nur tatsächlich beobachtete Angaben eintragen. Angaben werden mit „Befund übernehmen“ gespeichert.</Text>
+    <Text style={s.hint}>Nur tatsächlich beobachtete Angaben eintragen. Angaben werden mit „Befund übernehmen“ gespeichert. Bei geänderten Befundangaben bleiben Fotos erhalten, müssen aber neu zugeordnet werden.</Text>
     {!!findingValidation(form)&&<Text style={s.hint}>{findingValidation(form)}</Text>}
     <Btn title="Befund übernehmen" active disabled={disabled||!!findingValidation(form)} onPress={save}/>
     <Btn title="Abbrechen" disabled={disabled} onPress={close}/>

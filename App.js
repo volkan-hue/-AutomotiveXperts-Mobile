@@ -12,10 +12,13 @@ import DamageFindings from './src/DamageFindings';
 import TextSnippets from './src/TextSnippets';
 import {damageNarrative} from './src/reportContent';
 import {zoneLabels} from './src/damageZones';
+import {reconcileFindingLinks,zonePhotoCounts} from './src/photoLinks';
+import {claimantFromVehicle,OPPONENT_GROUPS,OPPONENT_SCAN_KEYS,opponentScanPatch,opponentScanExisting,holderToOpponentDriver} from './src/reportParties';
 import {nextCaseNumber} from './src/reportDates';
 import {exportReportPdf} from './src/PdfExport';
 import {createRecordWriter} from './src/localRecords';
 import Office from './src/Office';
+import LossOfUse from './src/LossOfUse';
 import {amount,offerTaxLabel,offerImportProblem} from './src/officeLedger';
 
 const STORAGE_KEY = 'automotivexperts.local.drafts.v1';
@@ -81,6 +84,9 @@ export default function App() {
   const [selectedVehicle, setSelectedVehicle] = useState(null);
   const [step, setStep] = useState(0);
   const [findingEditorOpen,setFindingEditorOpen]=useState(false);
+  const [photoTarget,setPhotoTarget]=useState(null);
+  const [importHolderOnSave,setImportHolderOnSave]=useState(false);
+  const [opponentScan,setOpponentScan]=useState(false);
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState('Alle');
   const [vehicleQuery, setVehicleQuery] = useState('');
@@ -133,7 +139,8 @@ export default function App() {
     catch {Alert.alert('Speichern fehlgeschlagen','Bitte versuche es erneut. Deine Eingaben bleiben geöffnet.');return false;}
     finally {saveLock.current=false;setBusy(false);}
   }
-  function openVehicle(entry, from = 'vehicles') {
+  function openVehicle(entry, from = 'vehicles',importHolder=false) {
+    setImportHolderOnSave(importHolder);
     if(from==='reportForm')flushAutosave();
     setVehicle(entry ? { ...emptyVehicle(), ...entry, photos:Array.isArray(entry.photos) ? entry.photos : [] } : emptyVehicle()); setReturnScreen(from); setScreen('vehicleForm');
   }
@@ -142,7 +149,24 @@ export default function App() {
     const assignedNumber=entry?null:nextCaseNumber(dataRef.current.reports);
     const item=draft(entry||{id:makeId(),title:assignedNumber,assignedNumber,createdAt:new Date().toISOString()});
     reportRef.current=item;setReport(item);setSaveState(entry?'Lokal gespeichert':'Noch nicht gespeichert');
-    setStep(0);setFindingEditorOpen(false);setVehicleQuery('');setReportReturnScreen(from);setScreen('reportForm');
+    setStep(0);setFindingEditorOpen(false);setPhotoTarget(null);setOpponentScan(false);setVehicleQuery('');setReportReturnScreen(from);setScreen('reportForm');
+  }
+  function confirmPartyPatch(patch,title,description) {
+    const changes=Object.entries(patch).filter(([key,value])=>String(reportRef.current[key]??'')!==String(value??''));
+    if(!changes.length){Alert.alert('Keine neuen Angaben','Keine weiteren geprüften Angaben zur Übernahme vorhanden.');return Promise.resolve(true);}
+    return new Promise(resolve=>Alert.alert(title,description,[{text:'Nicht übernehmen',style:'cancel',onPress:()=>resolve(false)},{text:'Übernehmen',onPress:()=>{updateReport(patch);resolve(true);}}],{cancelable:true,onDismiss:()=>resolve(false)}));
+  }
+  function importHolder(vehicleData) {
+    const patch=claimantFromVehicle(vehicleData);
+    if(!Object.keys(patch).length){Alert.alert('Halterdaten fehlen','Bitte den Halterbereich C.1.1–C.1.3 erneut scannen oder die Angaben ergänzen.');return;}
+    const summary=[patch.claimant&&'Name: '+patch.claimant,patch.claimantAddress&&'Anschrift: '+patch.claimantAddress].filter(Boolean).join('\n');
+    confirmPartyPatch(patch,'Halterdaten als Auftraggeber übernehmen?',summary+'\n\nNur bestätigen, wenn der Halter tatsächlich Auftraggeber / Anspruchsteller ist. Geänderte Namens- und Anschriftfelder werden ersetzt. Nicht erkannte Felder, Telefon und E-Mail bleiben unverändert – bitte prüfen.');
+  }
+  function importOpponent(values){
+    const patch=opponentScanPatch(reportRef.current,values);
+    if(!Object.keys(patch).length){Alert.alert('Keine vollständigen Angaben zur Übernahme','Bitte den Namen bzw. die Fahrzeugangaben ergänzen oder erneut scannen.');return false;}
+    const visible=OPPONENT_GROUPS.flatMap(g=>g.fields).filter(f=>patch[f.key]).map(f=>f.label+': '+patch[f.key]);
+    return confirmPartyPatch(patch,'Gegnerische Halter- und Fahrzeugdaten übernehmen?',visible.join('\n')+'\n\nFahrer und Unfallverursachung werden aus dem Fahrzeugschein nicht abgeleitet. Nicht erkannte vorhandene Angaben bleiben unverändert – bitte Zugehörigkeit prüfen.');
   }
   async function saveVehicle() {
     if (!vehicle.plate.trim() && !vehicle.make.trim() && !vehicle.vin.trim() && !(vehicle.hsn.trim() && vehicle.tsn.trim())) {
@@ -157,22 +181,28 @@ export default function App() {
     if (await persistRecord('vehicles',item)) {
       if (returnScreen === 'reportForm') updateReport({vehicleId:item.id});
       setScreen(returnScreen);
+      if(returnScreen==='reportForm'&&importHolderOnSave)importHolder(item);
     }
   }
   function updateReport(patch) {
+    if(patch.damageFindings&&!patch.photos){
+      const photos=reconcileFindingLinks(reportRef.current,patch.damageFindings);
+      if(photos.some((p,i)=>p!==reportRef.current.photos?.[i]))patch={...patch,photos};
+    }
     const item={...reportRef.current,...patch,status:'Entwurf',updatedAt:new Date().toISOString()};
     reportRef.current=item;setReport(item);setSaveState('Änderungen werden gesichert …');
     const version=++revision.current;pendingAutosave.current={item,version};
     cancelTimer();
     if(patch.photos)flushAutosave();else autoTimer.current=setTimeout(flushAutosave,400);
   }
-  function changeStep(index) {
+  function changeStep(index,target=null) {
     if (locked || saveLock.current) return;
-    if(findingEditorOpen){Alert.alert('Befund noch nicht übernommen','Bitte den aktuellen Befund übernehmen oder abbrechen, bevor du den Bereich wechselst.');return;}
-    setStep(index); scroll.current?.scrollTo({y:0,animated:false});
+    if(findingEditorOpen){Alert.alert('Befund noch nicht übernommen','Bitte die Befunderfassung oder das Diktat übernehmen oder bewusst abbrechen, bevor du den Bereich wechselst.');return;}
+    setPhotoTarget(target);setStep(index); scroll.current?.scrollTo({y:0,animated:false});
   }
   async function saveReport(status='Entwurf',target='reports') {
     if(saveLock.current||mediaBusy)return;
+    if(findingEditorOpen){Alert.alert('Befunde noch nicht übernommen','Bitte die Befunderfassung oder das Diktat übernehmen oder bewusst abbrechen.');return;}
     const current=reportRef.current;
     const linked=dataRef.current.vehicles.find(v=>v.id===current.vehicleId);
     if(status==='Zur Prüfung'&&reviewIssues(current,linked).length) {
@@ -208,7 +238,7 @@ export default function App() {
   function back() {
     if (busy || mediaBusy || saveLock.current) return;
     if(screen==='reportForm'){
-      if(findingEditorOpen){Alert.alert('Befund noch nicht übernommen','Bitte den aktuellen Befund übernehmen oder abbrechen.');return;}
+      if(findingEditorOpen){Alert.alert('Befund noch nicht übernommen','Bitte die Befunderfassung oder das Diktat übernehmen oder bewusst abbrechen.');return;}
       if(saveState==='Noch nicht gespeichert'){setScreen(reportReturnScreen);return;}
       saveReport(isReviewed(reportRef.current)&&!reviewIssues(reportRef.current,dataRef.current.vehicles.find(v=>v.id===reportRef.current.vehicleId)).length?'Zur Prüfung':'Entwurf',reportReturnScreen);return;
     }
@@ -273,6 +303,7 @@ export default function App() {
     body = entry ? <><Text style={s.welcome}>{vehicleName(entry)}</Text>{GROUPS.map(g=><Section key={g.title} title={g.title}>{g.fields.filter(f=>String(entry[f.key]||'').trim()).map(f=><Fact key={f.key} label={fieldLabel(f)} value={entry[f.key]}/>)}</Section>)}<Button primary title="Bearbeiten" onPress={() => openVehicle(entry, 'vehicleDetail')}/></> : <Text style={s.description}>Fahrzeug nicht gefunden.</Text>;
   } else if (screen === 'vehicleForm') body = <><Text style={s.welcome}>{vehicle.id ? 'Fahrzeug bearbeiten' : 'Fahrzeug erfassen'}</Text>
     <VehicleScan key={vehicle.id||'new'} existing={vehicle} disabled={busy || mediaBusy} onActivity={setMediaBusy} onApply={applyVehicleScan}/>
+    {returnScreen==='reportForm'&&importHolderOnSave&&<Button primary title={busy?'Speichert …':'Fahrzeug speichern und Halterdaten übernehmen'} disabled={busy||mediaBusy} onPress={saveVehicle}/>}
     {GROUPS.map((group,i)=><VehicleFieldGroup key={group.title} group={group} vehicle={vehicle} renderField={vehicleEditor} initiallyOpen={i<2}/>)}
     <PhotoSection title="Fahrzeugfotos" disabled={busy || mediaBusy} onActivity={setMediaBusy} photos={vehicle.photos} onChange={photos=>setVehicle(v=>({...v,photos}))}/>
     <Button primary title={busy ? 'Speichert …' : 'Fahrzeug speichern'} disabled={busy || mediaBusy} onPress={saveVehicle}/>
@@ -296,7 +327,20 @@ export default function App() {
     {step===0&&<>
       <Section title="Vorgang">{rf('title','Aktennummer / Bezeichnung *')}<Text style={s.hint}>Automatisch vorgeschlagen, lokal und editierbar.</Text>
         <Text style={s.label}>Gutachtenart</Text><View style={s.wrap}>{TYPES.map(type=><Chip key={type} title={type} selected={report.type===type} disabled={locked} onPress={()=>updateReport({type})}/>)}</View>
-      </Section><Section title="Auftraggeber / Anspruchsteller">{rf('claimant','Name / Firma')}{rf('claimantAddress','Anschrift des Auftraggebers',{multiline:true})}{rf('phone','Telefon',{keyboardType:'phone-pad'})}{rf('email','E-Mail',{keyboardType:'email-address',autoCapitalize:'none'})}</Section>
+      </Section><Section title="Auftraggeber / Anspruchsteller">
+        <Button primary title="Fahrzeugschein scannen – Fahrzeug und Halterdaten" disabled={locked} onPress={()=>openVehicle(linkedVehicle||null,'reportForm',true)}/>
+        {linkedVehicle&&<Button title="Halterdaten aus verknüpftem Fahrzeug übernehmen" disabled={locked} onPress={()=>importHolder(linkedVehicle)}/>}
+        <Text style={s.hint}>Name und Anschrift nach Kontrolle übernehmen. Telefon und E-Mail stehen nicht im Fahrzeugschein.</Text>
+        {rf('claimant','Name / Firma')}{rf('claimantAddress','Anschrift des Auftraggebers',{multiline:true})}{rf('phone','Telefon',{keyboardType:'phone-pad'})}{rf('email','E-Mail',{keyboardType:'email-address',autoCapitalize:'none'})}</Section>
+      <Section title="Unfallgegner">
+        <Text style={s.hint}>Fahrer (ggf. angegebener Unfallverursacher), Halter und Fahrzeug getrennt erfassen. Angaben zur Unfallverursachung sind keine automatische Haftungsentscheidung.</Text>
+        <Button title={opponentScan?'Gegnerischen Scanner schließen':'Fahrzeugschein des Unfallgegners scannen'} disabled={locked} onPress={()=>setOpponentScan(!opponentScan)}/>
+        {opponentScan&&<VehicleScan key={'opponent-'+report.id} existing={opponentScanExisting(report)} allowedKeys={OPPONENT_SCAN_KEYS} disabled={locked} onActivity={setMediaBusy} onApply={importOpponent}/>}
+      </Section>
+      {OPPONENT_GROUPS.map((group,i)=><Section key={group.title} title={group.title}>
+        {i===0&&!!report.opponentHolderName&&<Button title="Halter als Fahrer übernehmen (nur wenn identisch)" disabled={locked} onPress={()=>confirmPartyPatch(holderToOpponentDriver(report),'Halter ist auch Fahrer?','Nur bestätigen, wenn die Personen tatsächlich identisch sind. Die vorhandenen Fahrerfelder werden durch die verfügbaren Halterangaben ersetzt.')}/>}
+        {group.fields.map(({key,label,...options})=>rf(key,label,{...options,onChangeText:value=>updateReport({[key]:value,...(key==='opponentHolderName'?{opponentHolderScanSurname:'',opponentHolderScanGiven:''}:{})})}))}
+      </Section>)}
       <Section title="Versicherung & Ereignis">{rf('insurer','Versicherung')}{rf('claimNumber','Schadennummer')}{df('incidentDate','Schadendatum')}{rf('incidentPlace','Schadenort')}{rf('incidentDescription','Unfallhergang / Auftrag',{multiline:true})}</Section>
     </>}
     {step===1&&<>
@@ -313,15 +357,15 @@ export default function App() {
     {step===2&&<>
       <Section title="Besichtigung">{df('inspectionDate','Besichtigungsdatum')}{rf('inspectionPlace','Besichtigungsort')}{tf('condition','Allgemeiner Fahrzeugzustand')}</Section>
       <Section title="Schadensaufnahme">
-        <DamageMap value={report.damageZones} disabled={locked} onChange={damageZones=>updateReport({damageZones})}/>
-        <DamageFindings key={report.id} report={report} disabled={locked} onChange={updateReport} onEditingChange={setFindingEditorOpen}/>
+        <DamageMap value={report.damageZones} photoCounts={zonePhotoCounts(report)} onOpenPhotos={id=>changeStep(3,{kind:'zone',id})} photosDisabled={findingEditorOpen} disabled={locked} onChange={damageZones=>updateReport({damageZones})}/>
+        <DamageFindings key={report.id} report={report} disabled={locked} onChange={updateReport} onEditingChange={setFindingEditorOpen} onOpenPhotos={id=>changeStep(3,{kind:'finding',id})}/>
         {rf('damage','Ergänzende Schadensbeschreibung (Freitext)',{multiline:true})}{tf('oldDamage','Altschäden (unrepariert)')}{tf('priorDamage','Vorschäden / frühere Reparaturen')}{rf('notes','Feststellungen / Notizen',{multiline:true})}
       </Section><Section title="Sachverständige Beurteilung">
         <Text style={s.hint}>Eigene fachliche Feststellungen. Keine automatische Ursachenbewertung oder Reparaturlösung.</Text>
         {tf('inspectionLimits','Besichtigungsumfang / Einschränkungen')}{tf('repairNotes','Reparaturweg / weitere Prüfungen')}{tf('assessment','Fachliche Zusammenfassung')}
       </Section>
     </>}
-    {step===3&&<PhotoSection title="Gutachtenfotos" disabled={locked} onActivity={setMediaBusy} photos={report.photos} onChange={photos=>updateReport({photos})}/>}
+    {step===3&&<PhotoSection title="Gutachtenfotos" reportContext={report} initialDamageTarget={photoTarget} disabled={locked} onActivity={setMediaBusy} photos={report.photos} onChange={photos=>updateReport({photos})}/>}
     {step===4&&<>
       <Section title="Werte (manuelle Eingabe, optional)">
         <Text style={s.hint}>Keine automatische Kalkulation oder Fahrzeugbewertung. Beträge aus deiner geprüften Kalkulation übernehmen.</Text>
@@ -331,7 +375,10 @@ export default function App() {
         {rf('residualValue','Restwert (€)',{keyboardType:'decimal-pad'})}
         {!!report.residualValueSource&&<Text style={s.hint}>Quelle: {report.residualValueSource.provider} · {report.residualValueSource.reference} · {offerTaxLabel(report.residualValueSource)}</Text>}
         {rf('depreciation','Wertminderung (€)',{keyboardType:'decimal-pad'})}
-        <Text style={s.sectionTitle}>Abrechnungsdaten</Text>
+      </Section><Section title="Nutzungsausfall">
+        <LossOfUse key={report.id} report={report} vehicle={linkedVehicle} disabled={locked} onActivity={setMediaBusy} onChange={updateReport}/>
+      </Section><Section title="Abrechnungsdaten">
+        <Text style={s.hint}>Nutzungsausfall ist keine Honorarposition und wird nicht in die Bürokalkulation übernommen.</Text>
         <View style={s.statRow}><View style={s.grow}><Button title="Reparaturschaden" primary={report.billingMode==='repair'} disabled={locked} onPress={()=>updateReport({billingMode:'repair',billingBasis:''})}/></View><View style={s.grow}><Button title="Totalschaden" primary={report.billingMode==='total'} disabled={locked} onPress={()=>updateReport({billingMode:'total',billingBasis:''})}/></View></View>
         {rf('billingBasis','Geprüfte abweichende Honorargrundlage (€), optional',{keyboardType:'decimal-pad'})}
         <Text style={s.hint}>Fotokosten ergeben sich aus der tatsächlichen Anzahl der Fotos. Nur tatsächlich angefallene Mengen und vereinbarte Nebenkostensätze verwenden.</Text>
@@ -347,7 +394,7 @@ export default function App() {
         {rf('billingExternalCost','Weitere Fremdleistungen netto (€), falls angefallen',{keyboardType:'decimal-pad'})}
         <Button title="Honorar / Büro für diesen Vorgang" disabled={locked} onPress={()=>{setOfficeReportId(report.id);saveReport(isReviewed(report)&&issues.length===0?'Zur Prüfung':'Entwurf','office');}}/>
       </Section><Section title="Prüfübersicht">
-        <Fact label="Auftraggeber" value={report.claimant}/><Fact label="Gutachtenart" value={report.type}/><Fact label="Fahrzeug" value={linkedVehicle?vehicleName(linkedVehicle):''}/>
+        <Fact label="Auftraggeber" value={report.claimant}/>{(report.opponentDriverName||report.opponentHolderName||report.opponentPlate)&&<><Fact label="Unfallgegner – Fahrer" value={report.opponentDriverName}/><Fact label="Unfallgegner – Halter" value={report.opponentHolderName}/><Fact label="Gegnerisches Kennzeichen" value={report.opponentPlate}/></>}<Fact label="Gutachtenart" value={report.type}/><Fact label="Fahrzeug" value={linkedVehicle?vehicleName(linkedVehicle):''}/>
         <Fact label="Besichtigung" value={report.inspectionDate}/><Fact label="Markierte Schadensbereiche" value={zoneLabels(report.damageZones).join(', ')}/><Fact label="Erfasste Befunde" value={damageNarrative(report)}/><Fact label="Ergänzende Schadensbeschreibung" value={report.damage}/><Fact label="Altschäden" value={report.oldDamage}/><Fact label="Vorschäden" value={report.priorDamage}/><Fact label="Gutachtenfotos" value={String(report.photos.length)}/><Fact label="Besichtigungsumfang" value={report.inspectionLimits}/><Fact label="Reparaturweg / weitere Prüfungen" value={report.repairNotes}/><Fact label="Fachliche Zusammenfassung" value={report.assessment}/>
         {issues.length ? <><Text style={s.sectionTitle}>Pflichtangaben noch offen ({issues.length})</Text>{issues.map(checkLink)}</> : <Text style={s.success}>✓ Grundangaben zur Prüfung vorhanden</Text>}
         {!!hints.length&&<><Text style={s.sectionTitle}>Weitere Hinweise zur fachlichen Prüfung</Text>{hints.map(checkLink)}</>}

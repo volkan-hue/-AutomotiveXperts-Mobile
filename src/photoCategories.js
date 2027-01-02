@@ -1,3 +1,4 @@
+const {hasPhotoEdit,normalizePhotoEdit}=require('./photoEdits');
 // Stable category IDs are stored on each photo; labels can evolve without data migration.
 const PHOTO_GROUPS = [
   { title: 'Frontansichten', categories: [
@@ -29,11 +30,18 @@ const categoryLabel = id => getCategory(id)?.label || 'Nicht zugeordnet';
 const photoMetadata = (photo,path) => {
   // Retain legacy attachments exactly; unknown categories are not silently reassigned.
   const category = typeof photo.category==='string' && photo.category ? photo.category : undefined;
-  return {id:photo.id,path,...(category ? {category} : {})};
+  const link=photo.damageLink;
+  const damageLink=category==='damage'&&link&&['finding','zone'].includes(link.kind)&&typeof link.id==='string'&&link.id.trim()?{kind:link.kind,id:link.id}:null;
+  return {id:photo.id,path,...(category ? {category} : {}),...(damageLink?{damageLink}:{}),...(hasPhotoEdit(photo.photoEdit)?{photoEdit:normalizePhotoEdit(photo.photoEdit)}:{})};
 };
 const categorizePhoto = (photos,photoId,category) => {
   if (!getCategory(category)) throw new Error('Unbekannte Fotokategorie.');
-  return photos.map(photo=>photo.id===photoId?{...photo,category}:photo);
+  return photos.map(photo=>{
+    if(photo.id!==photoId)return photo;
+    if(category==='damage'&&photo.category==='damage')return {...photo,category};
+    const {damageLink,...rest}=photo;
+    return {...rest,category};
+  });
 };
 const countCategory = (photos,category) => photos.filter(photo=>photo.category===category).length;
 module.exports = {PHOTO_GROUPS,PHOTO_CATEGORIES,getCategory,categoryLabel,photoMetadata,categorizePhoto,countCategory};
