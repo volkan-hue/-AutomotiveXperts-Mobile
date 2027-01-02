@@ -168,11 +168,12 @@ export default function App() {
   }
   function changeStep(index) {
     if (locked || saveLock.current) return;
-    if(findingEditorOpen){Alert.alert('Befund noch nicht übernommen','Bitte den aktuellen Befund übernehmen oder abbrechen, bevor du den Bereich wechselst.');return;}
+    if(findingEditorOpen){Alert.alert('Befund noch nicht übernommen','Bitte die Befunderfassung oder das Diktat übernehmen oder bewusst abbrechen, bevor du den Bereich wechselst.');return;}
     setStep(index); scroll.current?.scrollTo({y:0,animated:false});
   }
   async function saveReport(status='Entwurf',target='reports') {
     if(saveLock.current||mediaBusy)return;
+    if(findingEditorOpen){Alert.alert('Befunde noch nicht übernommen','Bitte die Befunderfassung oder das Diktat übernehmen oder bewusst abbrechen.');return;}
     const current=reportRef.current;
     const linked=dataRef.current.vehicles.find(v=>v.id===current.vehicleId);
     if(status==='Zur Prüfung'&&reviewIssues(current,linked).length) {
@@ -208,7 +209,7 @@ export default function App() {
   function back() {
     if (busy || mediaBusy || saveLock.current) return;
     if(screen==='reportForm'){
-      if(findingEditorOpen){Alert.alert('Befund noch nicht übernommen','Bitte den aktuellen Befund übernehmen oder abbrechen.');return;}
+      if(findingEditorOpen){Alert.alert('Befund noch nicht übernommen','Bitte die Befunderfassung oder das Diktat übernehmen oder bewusst abbrechen.');return;}
       if(saveState==='Noch nicht gespeichert'){setScreen(reportReturnScreen);return;}
       saveReport(isReviewed(reportRef.current)&&!reviewIssues(reportRef.current,dataRef.current.vehicles.find(v=>v.id===reportRef.current.vehicleId)).length?'Zur Prüfung':'Entwurf',reportReturnScreen);return;
     }

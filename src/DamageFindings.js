@@ -1,6 +1,7 @@
 import React,{useState} from 'react';
 import {Alert,StyleSheet,Text,TextInput,TouchableOpacity,View} from 'react-native';
 import {ZONES} from './damageZones';
+import DictationAssist from './DictationAssist';
 import {DAMAGE_KINDS,applyFinding,removeFinding,findingDescription,findingValidation,damageNarrative} from './reportContent';
 
 const newId=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,10);
@@ -10,6 +11,7 @@ function Input({label,value,onChangeText,disabled,multi=false}){return <View><Te
 
 export default function DamageFindings({report,onChange,onEditingChange,disabled=false}){
  const [editing,setEditing]=useState(null);
+ const [dictating,setDictating]=useState(false);
  const [form,setForm]=useState(()=>initial(report));
  const findings=Array.isArray(report.damageFindings)?report.damageFindings:[];
  const selectedZones=ZONES.filter(z=>report.damageZones?.includes(z.id));
@@ -18,6 +20,8 @@ export default function DamageFindings({report,onChange,onEditingChange,disabled
  const update=(key,value)=>setForm(old=>({...old,[key]:value}));
  function start(f){setForm(f?{...f}:initial(report));setEditing(f?.id||newId());onEditingChange?.(true);}
  function close(){setEditing(null);onEditingChange?.(false);}
+ function startDictation(){setDictating(true);onEditingChange?.(true);}
+ function closeDictation(){setDictating(false);onEditingChange?.(false);}
  function save(){
   try{onChange(applyFinding(report,form,editing));close();}
   catch(e){Alert.alert('Befund prüfen',String(e.message||e));}
@@ -30,9 +34,13 @@ export default function DamageFindings({report,onChange,onEditingChange,disabled
   {findings.map((item,i)=><View key={item.id||i} style={s.card}>
     <Text style={s.title}>{findingDescription(item)||'Unvollständiger Befund – bitte bearbeiten'}</Text>
     {item.zoneId!=='other'&&!report.damageZones?.includes(item.zoneId)&&<Text style={s.warning}>Bereich zurzeit nicht auf der Schadenskarte markiert.</Text>}
-    <View style={s.row}><Btn title="Bearbeiten" disabled={disabled||!!editing} onPress={()=>start(item)}/><Btn title="Entfernen" disabled={disabled||!!editing} onPress={()=>remove(item)}/></View>
+    <View style={s.row}><Btn title="Bearbeiten" disabled={disabled||!!editing||dictating} onPress={()=>start(item)}/><Btn title="Entfernen" disabled={disabled||!!editing||dictating} onPress={()=>remove(item)}/></View>
   </View>)}
-  {!editing&&<Btn title="+ Beobachteten Befund erfassen" active disabled={disabled} onPress={()=>start()}/>}
+  {!editing&&!dictating&&<>
+   <Btn title="+ Beobachteten Befund erfassen" active disabled={disabled} onPress={()=>start()}/>
+   <Btn title="Befunde diktieren / strukturiert eingeben" disabled={disabled} onPress={startDictation}/>
+  </>}
+  {dictating&&<DictationAssist report={report} onChange={onChange} onClose={closeDictation} disabled={disabled}/>}
   {!!editing&&<View style={s.card}>
     <Text style={s.title}>Befund erfassen / bearbeiten</Text>
     <Text style={s.label}>Fahrzeugbereich</Text>
