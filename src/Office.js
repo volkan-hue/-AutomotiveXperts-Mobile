@@ -4,6 +4,8 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
 import {formatGermanDate,parseGermanDate} from './reportDates';
+import OrderSignature from './OrderSignature';
+import {ORDER_TITLE,ORDER_TEMPLATE,orderContext,prepareOrderDraft,orderProblem} from './orderSignature';
 import {OFFER_TAX_BASES,offerTaxLabel,offerAvailability,offerImportProblem,confirmOfferTaxBasis,compareOffers,prepareVatDocument,documentLinkProblem,INVOICE_FILTERS,filterInvoices,saveInvoiceDraft,removeInvoiceDraft,finalizeInvoiceDraft,PROVIDERS,FEE_SOURCES,EXPENSE_RATES,validateTableAuthorization,tableAttribution,normalizeExpenseRates,expenseProposal,automaticInvoiceProposal,billablePhotoCount,freshOffice,money,euro,amount,feeBasis,parseTable,suggestFee,lineItem,totals,paid,outstanding,status,recordPayment,reminderDraft,createOffer,saveDocument,invoiceHtml,reminderHtml,extraHtml} from './officeLedger';
 
 const KEY='automotivexperts.local.office.v1';
@@ -16,7 +18,7 @@ const templates=['MwSt.-Überweisungsaufforderung','Honorarvereinbarung','Gutach
 const textTemplates={
  'MwSt.-Überweisungsaufforderung':'Sehr geehrte Damen und Herren,\n\nbitte prüfen Sie den noch offenen Umsatzsteueranteil unserer Rechnung und überweisen Sie den nach Ihrer Prüfung geschuldeten Betrag auf das angegebene Konto.\n\nRechnungsnummer: [ergänzen]\nOffener Betrag: [ergänzen]\nIBAN: [ergänzen]',
  'Honorarvereinbarung':'Auftraggeber und Sachverständigenbüro vereinbaren für die nachfolgend bezeichnete Leistung ein Honorar gemäß der noch zu ergänzenden Honorartabelle und den nach Aufwand vereinbarten Nebenkosten.\n\nLeistung, Berechnungsgrundlage und Entgelt: [ergänzen und prüfen]',
- 'Gutachtenauftrag':'Auftrag zur Erstellung eines Kfz-Gutachtens.\n\nFahrzeug, Auftrag, Leistungsumfang und Vergütung: [ergänzen und abstimmen]',
+ 'Gutachtenauftrag':ORDER_TEMPLATE,
  'Abtretungserklärung':'Individuelle Abtretungserklärung: [rechtlich geprüften Inhalt einfügen, Forderung, Beteiligte und Umfang bestimmen].',
  'Anschreiben Versicherung':'Sehr geehrte Damen und Herren,\n\nzu dem nachfolgend bezeichneten Vorgang bitten wir um Prüfung der beigefügten Unterlagen.\n\nSchadennummer / Anliegen: [ergänzen]',
  'Vollmacht':'Individuelle Vollmacht: [rechtlich geprüften Umfang und bevollmächtigte Person einfügen].',
@@ -36,10 +38,10 @@ async function sharePdf(html){
  await Sharing.shareAsync(file.uri,{mimeType:'application/pdf',UTI:'com.adobe.pdf',dialogTitle:'Test-PDF teilen'});
 }
 function openLink(url){Linking.openURL(url).catch(()=>Alert.alert('Website nicht erreichbar'));}
-export default function Office({reports,vehicles,initialReportId,initialInvoiceFilter,onApplyOffer,onActivity}){
+export default function Office({reports,vehicles,initialReportId,initialInvoiceFilter,initialOrder=false,onReturnOrder,onApplyOffer,onActivity}){
  const [ledger,setLedger]=useState(null), [error,setError]=useState(''), [busy,setBusy]=useState(false);
  const ref=useRef(null),lock=useRef(false);
- const [tab,setTab]=useState(initialReportId?'fee':initialInvoiceFilter?'invoices':'overview');
+ const [tab,setTab]=useState(initialOrder?'docs':initialReportId?'fee':initialInvoiceFilter?'invoices':'overview');
  const [invoicePending,setInvoicePending]=useState(false),[draftId,setDraftId]=useState(''),[invoiceQuery,setInvoiceQuery]=useState(''),[invoiceFilter,setInvoiceFilter]=useState(INVOICE_FILTERS.includes(initialInvoiceFilter)?initialInvoiceFilter:'Alle');
  const [profile,setProfile]=useState(freshOffice().profile);
  const [source,setSource]=useState('own'),[tableText,setTableText]=useState(''),[tableVersion,setTableVersion]=useState('');
@@ -51,7 +53,8 @@ export default function Office({reports,vehicles,initialReportId,initialInvoiceF
  const [vatRequest,setVatRequest]=useState({invoiceId:'',amount:''});
  const [reminder,setReminder]=useState({stage:'Zahlungserinnerung',deadline:plusDays(7),fee:'0'});
  const [offer,setOffer]=useState(()=>emptyOffer(initialReportId));
- const [doc,setDoc]=useState({title:templates[0],recipient:'',address:'',text:textTemplates[templates[0]],reportId:initialReportId||''});
+ const [doc,setDoc]=useState(()=>initialOrder?prepareOrderDraft(reports.find(r=>r.id===initialReportId)):{title:templates[0],recipient:'',address:'',text:textTemplates[templates[0]],reportId:initialReportId||''});
+ const [signing,setSigning]=useState(null);
  const load=async()=>{setError('');try{
    const raw=await AsyncStorage.getItem(KEY);const next=raw?JSON.parse(raw):freshOffice();
    if(next?.version!==1||!next.profile||!next.tables||!Array.isArray(next.invoices)||!Array.isArray(next.offers)||!Array.isArray(next.documents))throw Error('Datenformat');
@@ -116,10 +119,18 @@ export default function Office({reports,vehicles,initialReportId,initialInvoiceF
   try{const p=automaticInvoiceProposal(ledger,picked,reportVehicle(picked),{source,mode,override:basis});preview={...p,net:totals(p.items.map(r=>lineItem(r.label,r.quantity,r.unit)),0).net};}catch(e){previewProblem=String(e.message||e);}
  }
  const updateLine=(i,key,value)=>setForm(old=>({...old,items:old.items.map((row,j)=>i===j?{...row,[key]:value}:row)}));
- const setDocReport=id=>{const r=reports.find(x=>x.id===id);setDoc(old=>({...old,reportId:id,recipient:r?.claimant||'',address:r?.claimantAddress||''}));};
+ const setDocReport=id=>{
+  if(id===doc.reportId)return;
+  const r=reports.find(x=>x.id===id);
+  if(doc.title===ORDER_TITLE){
+   const apply=()=>setDoc(prepareOrderDraft(r));
+   if(doc.reportId||doc.text!==ORDER_TEMPLATE)Alert.alert('Anderen Gutachtenauftrag vorbereiten?','Der Auftragstext und die Kontaktdaten werden für die gewählte Akte neu vorbereitet. Keine Übernahme des bisherigen Auftragstextes.',[{text:'Abbrechen',style:'cancel'},{text:'Neu vorbereiten',onPress:apply}]);else apply();
+  }else setDoc(old=>({...old,reportId:id,recipient:r?.claimant||'',address:r?.claimantAddress||''}));
+ };
  const chooseTemplate=title=>{
-  const apply=()=>setDoc(old=>({...old,title,text:textTemplates[title],invoiceLink:null}));
-  if(doc.invoiceLink)Alert.alert('Vorlage wechseln?','Der Rechnungsbezug und der bisherige Dokumenttext werden entfernt. Gespeicherte Dokumente bleiben erhalten.',[{text:'Abbrechen',style:'cancel'},{text:'Vorlage wechseln',onPress:apply}]);else apply();
+  if(title===doc.title)return;
+  const apply=()=>setDoc(old=>title===ORDER_TITLE?prepareOrderDraft(reports.find(r=>r.id===old.reportId)):{...old,title,text:textTemplates[title],invoiceLink:null,date:''});
+  if(doc.invoiceLink||(doc.title===ORDER_TITLE&&doc.text!==ORDER_TEMPLATE))Alert.alert('Vorlage wechseln?','Der bisherige Dokumenttext und ein möglicher Rechnungsbezug werden entfernt. Gespeicherte Dokumente bleiben erhalten.',[{text:'Abbrechen',style:'cancel'},{text:'Vorlage wechseln',onPress:apply}]);else apply();
  };
  function buildVatDocument(){
   attempt(()=>{
@@ -128,9 +139,28 @@ export default function Office({reports,vehicles,initialReportId,initialInvoiceF
   });
  }
  const offerGroups=compareOffers(ledger.offers,offer.reportId);
+ const docReport=reports.find(r=>r.id===doc.reportId);
+ const orderCandidate=doc.title===ORDER_TITLE?{...doc,date:doc.date||today(),orderContext:orderContext(docReport,reportVehicle(docReport))}:null;
+ const orderIssue=orderCandidate?orderProblem(orderCandidate,ledger.profile):'';
  const docProblem=documentLinkProblem(ledger,doc);
+ function beginSigning(){
+  if(!orderCandidate||orderIssue||busy)return;
+  const open=()=>setSigning({doc:JSON.parse(JSON.stringify(orderCandidate)),issuer:{...ledger.profile}});
+  if(ledger.documents.some(x=>x.reportId===doc.reportId&&x.orderSignature))Alert.alert('Weiteren Testauftrag unterzeichnen?','Ein unterzeichneter Testauftrag existiert bereits zu dieser Akte. Der bisherige Dokumentstand bleibt unverändert.',[{text:'Abbrechen',style:'cancel'},{text:'Neuen Testauftrag erfassen',onPress:open}]);else open();
+ }
+ async function saveSignedOrder(signature){
+  if(!signing||!orderCandidate)return false;
+  const next=await save(old=>({...old,documents:[saveDocument({...orderCandidate,orderSignature:signature},old),...old.documents]}));
+  if(!next)return false;
+  setSigning(null);setDoc(prepareOrderDraft(docReport));Alert.alert('Unterzeichneter Testauftrag gespeichert','Der geprüfte Dokumentstand und die Testzeichnung sind lokal gespeichert. Das PDF kann in den gespeicherten Testdokumenten geteilt werden. Kein Versand.');
+  return true;
+ }
+ function deleteSignedTest(doc){
+  Alert.alert('Gespeicherten Testauftrag löschen?','Der lokal gespeicherte Testauftrag einschließlich Testzeichnung wird entfernt. Bereits exportierte PDFs werden nicht gelöscht.',[{text:'Abbrechen',style:'cancel'},{text:'Testauftrag löschen',style:'destructive',onPress:()=>save(old=>({...old,documents:old.documents.filter(x=>x.id!==doc.id)}))}]);
+ }
  return <View>
   <Text style={s.heading}>Büro</Text>
+  {initialOrder&&onReturnOrder&&<Btn title="‹ Zurück zum Gutachten" disabled={busy} onPress={()=>Alert.alert('Zum Gutachten zurück?','Nicht gespeicherte Dokumenteingaben gehen verloren. Gespeicherte Testaufträge bleiben erhalten.',[{text:'Weiter bearbeiten',style:'cancel'},{text:'Zurück',onPress:onReturnOrder}])}/>}
   <Hint>Lokale Beta · Nur fiktive Testdaten. Kein Versand, keine Live-Schnittstellen und keine produktionsreife Buchhaltung. Speichere Rechnungsentwürfe vor dem Verlassen des Büros.</Hint>
   <Choice disabled={busy} choices={[{id:'overview',label:'Übersicht'},{id:'fee',label:'Honorar'},{id:'invoices',label:'Rechnungen'},{id:'offers',label:'Restwert & Bewertung'},{id:'docs',label:'Zusatzdokumente'},{id:'settings',label:'Einstellungen'}]} value={tab==='invoice'?'invoices':tab} onChange={t=>{setSelected('');setTab(t);}}/>
   {busy&&<ActivityIndicator color="#8BE0CD"/>}
@@ -310,10 +340,18 @@ export default function Office({reports,vehicles,initialReportId,initialInvoiceF
       <Field label="Empfängeranschrift" multi disabled={busy} value={doc.address} onChangeText={v=>change(setDoc,'address',v)}/>
       <Field label="Dokumenttext" multi disabled={busy} value={doc.text} onChangeText={v=>change(setDoc,'text',v)}/>
       <Hint>Bearbeitbare Muster, nicht juristisch freigegeben. Platzhalter vor Verwendung ersetzen.</Hint>
+      {orderCandidate&&<View style={s.line}>
+        <Text style={s.subtitle}>Auftrag & Testunterschrift</Text>
+        <Hint>Akte: {orderCandidate.orderContext.caseNumber||'Nicht zugeordnet'} · Fahrzeug: {[orderCandidate.orderContext.make,orderCandidate.orderContext.model,orderCandidate.orderContext.plate||orderCandidate.orderContext.vin].filter(Boolean).join(' · ')||'Nicht zugeordnet'} · Datum: {orderCandidate.date}</Hint>
+        <Hint>Der angezeigte Dokumentstand wird zusammen mit der Testzeichnung gespeichert. Keine tatsächliche Identitätsprüfung und kein echter Kundenauftrag.</Hint>
+        {!!orderIssue&&<Hint>{orderIssue}</Hint>}
+        <Btn primary title="Testauftrag prüfen und unterschreiben" disabled={busy||!!orderIssue} onPress={beginSigning}/>
+      </View>}
       {!!docProblem&&<Hint>{docProblem}</Hint>}
-      <Btn primary title="Dokumententwurf speichern" disabled={busy||!!docProblem} onPress={async()=>{if(await save(old=>({...old,documents:[{issuer:{...old.profile},...saveDocument(doc,old)},...old.documents]})))Alert.alert('Dokumententwurf gespeichert');}}/>
+      <Btn primary={!orderCandidate} title={orderCandidate?'Testentwurf ohne Unterschrift speichern':'Dokumententwurf speichern'} disabled={busy||!!docProblem} onPress={async()=>{if(await save(old=>({...old,documents:[{issuer:{...old.profile},...saveDocument(orderCandidate||doc,old)},...old.documents]})))Alert.alert('Dokumententwurf gespeichert');}}/>
     </Panel>
-    {ledger.documents.map(x=>{const problem=documentLinkProblem(ledger,x);return <Panel key={x.id} title={x.title}><Hint>{x.recipient} · {x.date}{x.invoiceLink?' · '+x.invoiceLink.number:''}</Hint>{!!problem&&<Hint>{problem}</Hint>}<Btn title="Entwurf als PDF teilen" disabled={busy||!!problem} onPress={()=>run(()=>{const issue=documentLinkProblem(ref.current,x);if(issue)throw Error(issue);return sharePdf(extraHtml(x,x.issuer||ledger.profile));})}/></Panel>;})}
+    {ledger.documents.map(x=>{const problem=documentLinkProblem(ledger,x);return <Panel key={x.id} title={x.title}><Hint>{x.recipient} · {x.date}{x.invoiceLink?' · '+x.invoiceLink.number:''}</Hint>{!!x.orderSignature&&<Hint>Unterzeichneter Testauftrag · {x.orderContext?.caseNumber} · {x.orderSignature.signer}</Hint>}{!!problem&&<Hint>{problem}</Hint>}<Btn title={x.orderSignature?'Unterzeichneten Testauftrag als PDF teilen':'Entwurf als PDF teilen'} disabled={busy||!!problem} onPress={()=>run(()=>{const issue=documentLinkProblem(ref.current,x);if(issue)throw Error(issue);return sharePdf(extraHtml(x,x.issuer||ledger.profile));})}/>{!!x.orderSignature&&<Btn title="Gespeicherten Testauftrag löschen" disabled={busy} onPress={()=>deleteSignedTest(x)}/>}</Panel>;})}
+    {signing&&<OrderSignature doc={signing.doc} issuer={signing.issuer} onCancel={()=>setSigning(null)} onSave={saveSignedOrder} busy={busy}/>}
   </>}
  </View>;
 }

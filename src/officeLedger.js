@@ -1,5 +1,6 @@
 // Local beta ledger. Currency operations use integer cents, not floats.
 const {parseGermanDate,formatGermanDate}=require('./reportDates');
+const {ORDER_TITLE,WIDTH,HEIGHT,normalizeContext,signatureProblem,copyOrderSignature}=require('./orderSignature');
 const PROVIDERS=[
  {id:'CARTV',label:'CARTV',url:'https://www.cartv.eu/restwertermittlung/',kind:'Restwert'},
  {id:'AUTOonline',label:'AUTOonline',url:'https://www.autoonline.de/',kind:'Restwert'},
@@ -293,12 +294,18 @@ function linkedInvoice(office,doc){
  return invoice;
 }
 function documentLinkProblem(office,doc){
- try{linkedInvoice(office,doc);return '';}catch(e){return String(e.message||e);}
+ try{linkedInvoice(office,doc);if(doc.orderSignature&&!doc.issuer)throw Error('Gesicherte Bürodaten des unterzeichneten Testauftrags fehlen.');return signatureProblem(doc,doc.issuer||office?.profile);}catch(e){return String(e.message||e);}
 }
 function saveDocument(form,office){
  requireFields(form,['title','recipient','text']);
  const invoice=linkedInvoice(office,form);
- return {id:id(),title:form.title.trim(),recipient:form.recipient.trim(),address:String(form.address||'').trim(),text:form.text.trim(),reportId:form.reportId||'',date:formatGermanDate(new Date()),...(invoice?{invoiceLink:{...form.invoiceLink},issuer:{...invoice.issuer}}:{})};
+ const signature=copyOrderSignature(form,office?.profile);
+ const isOrder=form.title.trim()===ORDER_TITLE;
+ const context=isOrder&&form.orderContext?normalizeContext(form.orderContext):null;
+ if(signature&&invoice)throw Error('Eine Auftragsunterschrift darf nicht mit einer Rechnung verknüpft werden.');
+ return {id:id(),title:form.title.trim(),recipient:form.recipient.trim(),address:String(form.address||'').trim(),text:form.text.trim(),reportId:form.reportId||'',date:isOrder&&parseGermanDate(form.date)?form.date:formatGermanDate(new Date()),
+   ...(context?{orderContext:context}:{}),...(signature?{orderSignature:signature,issuer:{...office.profile}}:{}),
+   ...(invoice?{invoiceLink:{...form.invoiceLink},issuer:{...invoice.issuer}}:{})};
 }
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const newline=value=>esc(value).replace(/\r?\n/g,'<br>');
@@ -312,5 +319,16 @@ function invoiceHtml(invoice){
 function reminderHtml(invoice,reminder){
  return documentHtml(reminder.stage,'<p>'+esc(invoice.recipient)+'<br>'+newline(invoice.address)+'</p><p>Datum: '+esc(reminder.date)+'</p><p>Bezug: Rechnung '+esc(invoice.number)+' vom '+esc(invoice.issueDate)+'. Nach unserem derzeitigen Stand ist ein Betrag von '+esc(euro(reminder.balance))+' offen. Bitte prüfen Sie den Zahlungseingang und überweisen Sie den noch offenen Betrag bis zum '+esc(reminder.deadline)+'.</p>'+(reminder.fee?'<p>Zusätzliche Mahnkosten (vor Verwendung zu prüfen): '+esc(euro(reminder.fee))+'</p>':'')+'<p>IBAN: '+esc(invoice.issuer.iban)+'</p><p>Wenn die Überweisung bereits erfolgt ist, betrachten Sie dieses Schreiben bitte als gegenstandslos.</p>',invoice.issuer);
 }
-const extraHtml=(doc,issuer)=>documentHtml(doc.title,'<p>'+esc(doc.recipient)+'<br>'+newline(doc.address)+'</p><p>'+esc(doc.date)+'</p><p>'+newline(doc.text)+'</p>',issuer);
+function extraHtml(doc,issuer){
+ const problem=signatureProblem(doc,issuer);if(problem)throw Error(problem);
+ const c=doc.title===ORDER_TITLE&&doc.orderContext?normalizeContext(doc.orderContext):null;
+ const contextHtml=c?'<p>Aktenzeichen: '+esc(c.caseNumber)+'<br>Fahrzeug: '+esc([c.make,c.model,c.plate].filter(Boolean).join(' · ')||'—')+(c.vin?'<br>FIN: '+esc(c.vin):'')+'</p>':'';
+ let signatureHtml='';
+ if(doc.orderSignature){
+  const sig=doc.orderSignature;
+  const lines=sig.strokes.map(stroke=>stroke.length===1?'<circle cx="'+stroke[0][0]+'" cy="'+stroke[0][1]+'" r="3" fill="#16262e"/>':'<polyline points="'+stroke.map(p=>p.join(',')).join(' ')+'" fill="none" stroke="#16262e" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>').join('');
+  signatureHtml='<div style="page-break-inside:avoid"><h2>Fiktive Testunterschrift zum dargestellten Auftrag</h2><p>Name: '+esc(sig.signer)+'<br>Gerätezeit (UTC): '+esc(sig.capturedAt)+'</p><svg xmlns="http://www.w3.org/2000/svg" width="100%" height="130" viewBox="0 0 '+WIDTH+' '+HEIGHT+'" style="max-width:330px;border:1px solid #87939b;background:#fff">'+lines+'</svg><p class="muted">Nur Testzeichnung. Keine Identitätsprüfung, keine manipulationssichere oder qualifizierte elektronische Signatur.</p></div>';
+ }
+ return documentHtml(doc.title,'<p>'+esc(doc.recipient)+'<br>'+newline(doc.address)+'</p><p>Datum: '+esc(doc.date)+'</p>'+contextHtml+'<p>'+newline(doc.text)+'</p>'+signatureHtml,issuer);
+}
 module.exports={OFFER_TAX_BASES,offerTaxLabel,offerAvailability,offerImportProblem,confirmOfferTaxBasis,compareOffers,prepareVatDocument,documentLinkProblem,INVOICE_FILTERS,filterInvoices,saveInvoiceDraft,removeInvoiceDraft,finalizeInvoiceDraft,PROVIDERS,FEE_SOURCES,EXPENSE_RATES,validateTableAuthorization,tableAttribution,normalizeExpenseRates,billablePhotoCount,expenseProposal,automaticInvoiceProposal,freshOffice,money,euro,amount,feeBasis,parseTable,suggestFee,lineItem,totals,nextInvoiceNumber,createInvoice,paid,outstanding,status,recordPayment,reminderDraft,createOffer,saveDocument,invoiceHtml,reminderHtml,extraHtml};
