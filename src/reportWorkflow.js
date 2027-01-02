@@ -4,6 +4,7 @@ const {validFindings,findingValidation}=require('./reportContent');
 const {PHOTO_CATEGORIES,getCategory}=require('./photoCategories');
 const {photoLinkInfo,linkedPhotoNumbers}=require('./photoLinks');
 const {emptyOpponent}=require('./reportParties');
+const {lossOfUseResult}=require('./lossOfUse');
 const STEPS = [
   { id: 'case', title: 'Auftrag', short: 'Auftrag' },
   { id: 'vehicle', title: 'Fahrzeug', short: 'Fahrzeug' },
@@ -18,6 +19,7 @@ const DRAFT_FIELDS = {
   incidentDescription: '', inspectionDate: '', inspectionPlace: '',
   condition: '', damage: '', oldDamage: '', priorDamage: '', notes: '',
   repairCost: '', replacementValue: '', residualValue: '', depreciation: '',
+  lossOfUseRate:null,lossOfUseDays:'',lossOfUsePeriod:'',lossOfUseNote:'',
   billingMode:'',billingBasis:'',billingTravelKm:'',billingWritingPages:'',billingCopyPages:'',billingSecondPhotoCount:'',billingAxleAlignment:'',billingBodyMeasurement:'',billingDiagnostics:'',billingExternalCost:'',
   inspectionLimits:'',repairNotes:'',assessment:'',status: 'Entwurf', photos: [], damageZones: [], damageFindings: [],
 };
@@ -90,6 +92,9 @@ function reviewDetails(report, vehicle) {
   if(absent.length)hint('photo-coverage',3,'Noch nicht kategorisiert oder aufgenommen: '+absent.join(', ')+'. Relevanz beim konkreten Vorgang prüfen.');
   if(!filled(report.repairNotes))hint('repair-notes',2,'Reparaturweg / weitere Prüfungen noch nicht dokumentiert (falls relevant).');
  }
+ const loss=lossOfUseResult(report,vehicle);
+ if(loss.active&&loss.problem)issue('loss-of-use',4,'Nutzungsausfall: '+loss.problem);
+ else if(loss.pending)hint('loss-of-use-days',4,'Nutzungsausfall: Tagessatz erfasst; Gesamtbetrag offen, weil keine geprüften Ausfalltage eingetragen sind.');
  if(!filled(report.assessment))hint('assessment',2,'Fachliche Zusammenfassung noch nicht erfasst.');
  return result;
 }

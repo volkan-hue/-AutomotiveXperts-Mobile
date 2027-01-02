@@ -54,6 +54,16 @@ Nur mit vollständig fiktiven Daten testen:
 4. App schließen/neu öffnen, zugeordnetes Bild erneut öffnen und PDF teilen. Prüfen: bearbeitete Aufnahme, richtige Orientierung, Ausschnitt und Markierungen, Kennzeichnung und Bildnummer; getrennte Auftraggeber-/Halter-/Gegnerdaten. Zusätzlich Foto des Fahrzeugs (nicht nur Gutachtenfoto) bearbeiten und speichern.
 5. Native Bildbearbeitung, Kamera-/Galerieabbruch, Fotozuordnung, Speicherfehler, OCR-Konflikte und die Datenübernahme auf dem echten iPhone 17 prüfen. Automatisierte Tests und Offline-JavaScript-Export ersetzen diese Prüfung nicht.
 
+## Geräte-Abnahme für Nutzungsausfall
+
+Nur fiktive oder ausdrücklich autorisierte Tabellendaten verwenden; keine Originaldaten vorinstalliert.
+
+1. Gutachten → Übersicht & Prüfung → Nutzungsausfall. Eigene fiktive Tabelle mit Quelle und Revision speichern: `TEST;12,34` und `TEST2;23,45`. Optional fiktive HSN/TSN-Zuordnung `1234;ABC;TEST` einfügen. Doppelte Gruppen, ungültige Beträge, unbekannte Gruppen und nicht eindeutige Schlüssel müssen abgelehnt werden. Fremdtabellen ohne Nachweis der Software-Nutzungsfreigabe nicht speichern.
+2. Fiktives Fahrzeug mit passendem Schlüssel zuordnen. Eindeutigen Gruppenvorschlag prüfen, zunächst keine Gruppe automatisch übernehmen; Gruppe TEST auswählen und übernehmen. Fahrzeug, Quelle, Version und Tagessatz kontrollieren.
+3. Ohne Ausfalltage bleibt Gesamtbetrag offen. Reparaturzeit und 6 geprüfte Kalendertage eingeben: 6 × 12,34 € = 74,04 € (rein fiktive Beträge). Gesamtbetrag, Quelle und Gruppe im PDF prüfen, Honorar und Rechnung bleiben unverändert.
+4. App schließen/neu öffnen. Neuen Tabellenstand mit geänderten Testbeträgen speichern; bisheriges Gutachten behält die ursprüngliche Rate und Version. Fahrzeugdaten (technische Identität oder Erstzulassung) ändern: erneute fachliche Übernahme erforderlich. Keine geschätzten Beträge außerhalb der Tabelle.
+5. Leere/ungültige Ausfalltage, 0 Tage, anderer Zeitraum ohne Begründung, Abbruch des Übernahmedialogs, Tabellen-Lade-/Speicherfehler sowie Entfernen der optionalen Position und unveränderte Bestandsdaten am iPhone prüfen.
+
 ## Freigaberegel
 
 Der Entwicklungszweig darf erst nach Prüfung in die nächste Beta übernommen werden. Projekt-ID, App-ID, Datenschutzkonfiguration und Release-Workflow bleiben unverändert. Keine kostenpflichtigen Bestellungen. Keine produktive Verarbeitung echter Kundendaten, solange die notwendige Absicherung und fachliche Abnahme fehlen.

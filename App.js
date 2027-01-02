@@ -18,6 +18,7 @@ import {nextCaseNumber} from './src/reportDates';
 import {exportReportPdf} from './src/PdfExport';
 import {createRecordWriter} from './src/localRecords';
 import Office from './src/Office';
+import LossOfUse from './src/LossOfUse';
 import {amount,offerTaxLabel,offerImportProblem} from './src/officeLedger';
 
 const STORAGE_KEY = 'automotivexperts.local.drafts.v1';
@@ -374,7 +375,10 @@ export default function App() {
         {rf('residualValue','Restwert (€)',{keyboardType:'decimal-pad'})}
         {!!report.residualValueSource&&<Text style={s.hint}>Quelle: {report.residualValueSource.provider} · {report.residualValueSource.reference} · {offerTaxLabel(report.residualValueSource)}</Text>}
         {rf('depreciation','Wertminderung (€)',{keyboardType:'decimal-pad'})}
-        <Text style={s.sectionTitle}>Abrechnungsdaten</Text>
+      </Section><Section title="Nutzungsausfall">
+        <LossOfUse key={report.id} report={report} vehicle={linkedVehicle} disabled={locked} onActivity={setMediaBusy} onChange={updateReport}/>
+      </Section><Section title="Abrechnungsdaten">
+        <Text style={s.hint}>Nutzungsausfall ist keine Honorarposition und wird nicht in die Bürokalkulation übernommen.</Text>
         <View style={s.statRow}><View style={s.grow}><Button title="Reparaturschaden" primary={report.billingMode==='repair'} disabled={locked} onPress={()=>updateReport({billingMode:'repair',billingBasis:''})}/></View><View style={s.grow}><Button title="Totalschaden" primary={report.billingMode==='total'} disabled={locked} onPress={()=>updateReport({billingMode:'total',billingBasis:''})}/></View></View>
         {rf('billingBasis','Geprüfte abweichende Honorargrundlage (€), optional',{keyboardType:'decimal-pad'})}
         <Text style={s.hint}>Fotokosten ergeben sich aus der tatsächlichen Anzahl der Fotos. Nur tatsächlich angefallene Mengen und vereinbarte Nebenkostensätze verwenden.</Text>

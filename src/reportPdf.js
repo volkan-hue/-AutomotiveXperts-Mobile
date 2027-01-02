@@ -6,6 +6,7 @@ const {damageNarrative}=require('./reportContent');
 const {exportedPhotoInfo,photoReferenceNarrative}=require('./photoLinks');
 const {OPPONENT_GROUPS}=require('./reportParties');
 const {markGeometry,normalizePhotoEdit}=require('./photoEdits');
+const {lossOfUsePdfRows}=require('./lossOfUse');
 const esc = value => String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const cell = value => String(value??'').trim()?esc(value):'Nicht erfasst';
 const rows=items=>items.map(([label,value])=>`<div class="row"><b>${esc(label)}</b><span>${cell(value)}</span></div>`).join('');
@@ -27,6 +28,7 @@ function pictureMarkup(p){
 }
 function reportHtml(r,v,pictures=[],generatedAt='') {
   const zones=zoneLabels(r.damageZones);
+  const lossRows=lossOfUsePdfRows(r,v);
   const references=photoReferenceNarrative(r,pictures);
   const captionLink=p=>{
     const info=exportedPhotoInfo(r,p);
@@ -47,6 +49,7 @@ function reportHtml(r,v,pictures=[],generatedAt='') {
   ${textSection('Dokumentierte Schadensbefunde',[['Erfasste Einzelbefunde',damageNarrative(r)],...(references?[['Fotoverweise',references]]:[]),['Ergänzende Schadensbeschreibung',r.damage],['Altschäden (unrepariert)',r.oldDamage],['Vorschäden / frühere Reparaturen',r.priorDamage],['Feststellungen',r.notes]])}
   ${textSection('Sachverständige Beurteilung',[['Besichtigungsumfang / Einschränkungen',r.inspectionLimits],['Reparaturweg / weitere Prüfungen',r.repairNotes],['Fachliche Zusammenfassung',r.assessment]])}
   ${section('Manuell erfasste Werte (keine automatische Kalkulation)',[['Reparaturkosten netto',money(r.repairCost)],['Wiederbeschaffungswert',money(r.replacementValue)],...(r.replacementValueSource?[['Quelle Wiederbeschaffungswert',valueSource(r.replacementValueSource)]]:[]),['Restwert',money(r.residualValue)],...(r.residualValueSource?[['Restwertangebot / Quelle',valueSource(r.residualValueSource)]]:[]),['Wertminderung',money(r.depreciation)]])}
+  ${lossRows.length?section('Nutzungsausfall (Berechnungsentwurf)',lossRows):''}
   <div class="foot">Dieser lokale Entwurf wurde zur Prüfung vorbereitet. Angaben, Fotos und Beträge müssen durch die sachverständige Person geprüft werden.</div>
   ${pictures.length?Array.from({length:Math.ceil(pictures.length/2)},(_,i)=>`<div class="photo-page"><h2>Fotodokumentation</h2><div class="meta">${cell(r.title)} · Entwurf · Testdaten</div>${pictures.slice(i*2,i*2+2).map((p,j)=>`<div class="photo">${pictureMarkup(p)}<div class="caption">Bild ${i*2+j+1}. ${esc(p.source)} – ${esc(categoryLabel(p.category))}${captionLink(p)}${p.edited?' · Bearbeitete Aufnahme (Original erhalten)':''}</div></div>`).join('')}</div>`).join(''):''}
   </body></html>`;
